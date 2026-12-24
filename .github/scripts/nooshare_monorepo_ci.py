@@ -155,8 +155,8 @@ def run_profile(profile, commit):
                     **counts(command, output)}
             rows.append(item)
             print("\n=== " + name + ": " + item["status"] + " ===")
-            if result.stdout: print(result.stdout[-12000:])
-            if result.stderr: print(result.stderr[-12000:], file=sys.stderr)
+            if result.returncode != 0:
+                print("Private-source failure diagnostics are withheld from this public CI log.")
             return result.returncode == 0
         except subprocess.TimeoutExpired:
             rows.append({"name": name, "status": "failed", "exit_code": -1,
