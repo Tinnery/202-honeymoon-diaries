@@ -80,10 +80,10 @@ def test_checkout_fetch_token_is_not_in_remote_or_command(tmp_path, monkeypatch)
         return subprocess.CompletedProcess(args, 0, "", "")
     monkeypatch.setattr(ci.subprocess, "run", fake_run)
     result = ci.checkout("a"*40)
-    args, kwargs = next(c for c in calls if "fetch" in c[0])
+    args, fetch_env = next(c for c in calls if "fetch" in c[0])
     assert "temporary-test-token" not in " ".join(args)
     expected = base64.b64encode(b"x-access-token:temporary-test-token").decode()
-    assert kwargs["env"]["GIT_CONFIG_VALUE_0"] == "AUTHORIZATION: basic " + expected
+    assert fetch_env["GIT_CONFIG_VALUE_0"] == "AUTHORIZATION: basic " + expected
     assert result["tracked_file_count"] == 1
     assert "MATRIX_REPO_READ_TOKEN" not in os.environ
 
