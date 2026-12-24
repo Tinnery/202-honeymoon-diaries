@@ -27,9 +27,11 @@ def validate_body(body):
     keys = {"schema_version", "profile", "repository", "commit"}
     if not isinstance(data, dict) or set(data) != keys:
         raise ValueError("Request keys do not match the fixed schema")
-    if data["schema_version"] != SCHEMA or data["repository"] != REPOSITORY:
-        raise ValueError("Unsupported schema or repository")
-    if data["profile"] not in PROFILES:
+    if not isinstance(data["schema_version"], str) or data["schema_version"] != SCHEMA:
+        raise ValueError("Unsupported schema_version")
+    if not isinstance(data["repository"], str) or data["repository"] != REPOSITORY:
+        raise ValueError("Unsupported repository")
+    if not isinstance(data["profile"], str) or data["profile"] not in PROFILES:
         raise ValueError("Unsupported profile")
     if not isinstance(data["commit"], str) or not re.fullmatch(r"[0-9a-f]{40}", data["commit"]):
         raise ValueError("commit must be a full lowercase 40-character SHA")
