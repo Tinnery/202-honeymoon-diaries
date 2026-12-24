@@ -32,7 +32,6 @@ from psycopg.rows import dict_row
 
 # Reuse the already-tested Pro stunnel and secret parsing implementation.
 from pro_infrastructure_probe import parse_infra_config, start_stunnel
-from annual_report_pit_reconciliation import run_annual_report_pit_reconciliation
 
 SCHEMA_VERSION = "nooshare.db-read.result.v2"
 REQUEST_SCHEMA_VERSION = "nooshare.db-read.request.v1"
@@ -839,6 +838,14 @@ def read_table(conn, spec: dict[str, Any]) -> dict[str, Any]:
             else None
         )
         if spec["include_annual_report_pit_reconciliation"]:
+            try:
+                from annual_report_pit_reconciliation import run_annual_report_pit_reconciliation
+            except ModuleNotFoundError as exc:
+                if exc.name != "annual_report_pit_reconciliation":
+                    raise
+                raise RequestError(
+                    "optional annual report PIT reconciliation implementation is not installed"
+                ) from exc
             rows = run_annual_report_pit_reconciliation(conn)
         else:
             available_columns, primary_key = _relation_metadata(
