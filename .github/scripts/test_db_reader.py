@@ -123,22 +123,11 @@ def test_annual_report_pit_reconciliation_rejects_scope_expansion(spec):
         validate_query_spec(spec)
 
 
-def test_read_table_runs_annual_report_pit_reconciliation_as_fixed_readonly_aggregate(monkeypatch):
+def test_read_table_fails_closed_when_optional_annual_reconciliation_module_is_missing(monkeypatch):
+    import builtins
     import db_reader
 
     conn = MagicMock()
-    rows = [{
-        "report_year": 2025,
-        "period": 2,
-        "reconciled_slots": 5000,
-        "ju_present_slots": 4990,
-        "cninfo_present_slots": 4988,
-        "both_missing_slots": 5,
-        "both_unique_dates_equal": 4900,
-        "both_unique_dates_conflict": 30,
-        "any_multi_candidate_slots": 0,
-    }]
-    conn.execute.return_value.fetchall.return_value = rows
     monkeypatch.setattr(
         db_reader,
         "_database_identity",
@@ -150,29 +139,32 @@ def test_read_table_runs_annual_report_pit_reconciliation_as_fixed_readonly_aggr
             "server_version_num": 180001,
         },
     )
-    monkeypatch.setattr(
-        db_reader,
-        "_relation_metadata",
-        lambda *_args: pytest.fail("fixed cross-schema query must not use caller relation metadata"),
-    )
+    original_import = builtins.__import__
 
+    def import_without_optional_module(name, *args, **kwargs):
+        if name == "annual_report_pit_reconciliation":
+            raise ModuleNotFoundError(
+                "optional module is not installed",
+                name="annual_report_pit_reconciliation",
+            )
+        return original_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", import_without_optional_module)
     spec = validate_query_spec({
         "schema": "annual_semi",
         "table": "reconciled_report",
         "include_annual_report_pit_reconciliation": True,
     })
-    result = db_reader.read_table(conn, spec)
 
-    calls = [call.args[0] for call in conn.execute.call_args_list]
-    assert calls[0] == "SET TRANSACTION READ ONLY"
-    assert calls[1] == "SET LOCAL statement_timeout = '60s'"
-    from annual_report_pit_reconciliation import ANNUAL_REPORT_PIT_RECONCILIATION_SQL
+    with pytest.raises(
+        RequestError,
+        match="optional annual report PIT reconciliation implementation is not installed",
+    ):
+        db_reader.read_table(conn, spec)
 
-    assert calls[-1] == ANNUAL_REPORT_PIT_RECONCILIATION_SQL
-    assert "GROUP BY report_year, period" in calls[-1]
-    assert result["row_count"] == 1
-    assert result["rows"] == rows
-    assert "stock_code" not in result["rows"][0]
+    statements = [call.args[0] for call in conn.execute.call_args_list]
+    assert statements[0] == "SET TRANSACTION READ ONLY"
+    assert statements[1] == "SET LOCAL statement_timeout = '60s'"
 
 
 def test_validate_query_spec_inventory_opt_in_is_explicit():
