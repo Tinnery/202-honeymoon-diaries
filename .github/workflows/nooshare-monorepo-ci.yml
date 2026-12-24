@@ -36,7 +36,6 @@ jobs:
     if: >-
       github.event_name == 'issues' &&
       github.event.action == 'opened' &&
-      github.ref == 'refs/heads/main' &&
       github.event.issue.user.login == 'Tinnery' &&
       startsWith(github.event.issue.title, '[nooshare-monorepo-ci]')
     runs-on: ubuntu-latest
@@ -83,7 +82,7 @@ jobs:
       - name: Run selected NooShare module profile
         env:
           CI_PROFILE: ${{ steps.request.outputs.profile }}
-          CI_COMMIT_SHA: __REQUEST_COMMIT__
+          CI_COMMIT_SHA: ${{ steps.request.outputs.commit }}
           RUNNER_TEMP: ${{ runner.temp }}
         run: python .github/scripts/nooshare_monorepo_ci.py run
       - name: Publish security boundary
