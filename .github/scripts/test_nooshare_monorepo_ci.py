@@ -1,0 +1,108 @@
+from __future__ import annotations
+import base64, os, subprocess
+from pathlib import Path
+import pytest
+import nooshare_monorepo_ci as ci
+
+REQ = {"schema_version": ci.SCHEMA, "profile": "full",
+       "repository": ci.REPOSITORY, "commit": "a" * 40}
+
+def body(data=None):
+    fence = chr(96) * 3
+    import json
+    return fence + "json\n" + json.dumps(data or REQ) + "\n" + fence
+
+def test_valid_request():
+    assert ci.validate_body(body()) == REQ
+
+@pytest.mark.parametrize("text", ["", "bad", body()+body(),
+    chr(96)*3 + "json\n{bad}\n" + chr(96)*3])
+def test_bad_request_blocks(text):
+    with pytest.raises(ValueError):
+        ci.validate_body(text)
+
+@pytest.mark.parametrize(("key","value"), [
+    ("profile","db-integration"), ("repository","other"),
+    ("commit","short"), ("commit","A"*40), ("schema_version","wrong")
+])
+def test_invalid_fields(key, value):
+    data = dict(REQ); data[key] = value
+    with pytest.raises(ValueError):
+        ci.validate_body(body(data))
+
+def test_extra_field_rejected():
+    with pytest.raises(ValueError):
+        ci.validate_body(body(dict(REQ, command="shell")))
+
+@pytest.mark.parametrize("profile", ["unit","quant-db-integration","full"])
+def test_test_env_is_credential_free(profile, monkeypatch):
+    for key in ("PROPOSAL","MATRIX_REPO_READ_TOKEN","DB_READER_REQUEST_PRIVATE_KEY"):
+        monkeypatch.setenv(key, "not-for-tests")
+    monkeypatch.setenv("INGEST_TEST_DATABASE_URL", "postgres://shared.invalid/shared")
+    env = ci.test_env(profile)
+    assert not any(k in env for k in ("PROPOSAL","MATRIX_REPO_READ_TOKEN","DB_READER_REQUEST_PRIVATE_KEY"))
+    if profile == "unit":
+        assert "INGEST_TEST_DATABASE_URL" not in env
+        assert "INGEST_REQUIRE_DB_TESTS" not in env
+    else:
+        assert env["INGEST_TEST_DATABASE_URL"] == ci.PG_URL
+        assert env["INGEST_LISTING_TEST_ADMIN_DATABASE_URL"] == ci.PG_ADMIN_URL
+        assert env["INGEST_REQUIRE_DB_TESTS"] == "1"
+
+def test_unknown_profile_rejected():
+    with pytest.raises(ValueError):
+        ci.test_env("db-integration")
+
+def test_checkout_fetch_token_is_not_in_remote_or_command(tmp_path, monkeypatch):
+    monkeypatch.setenv("RUNNER_TEMP", str(tmp_path))
+    monkeypatch.setenv("MATRIX_REPO_READ_TOKEN", "temporary-test-token")
+    calls = []
+    def fake_run(args, **kwargs):
+        calls.append((args, kwargs))
+        if args[1] == "init":
+            Path(args[-1]).mkdir(parents=True, exist_ok=True)
+        if args[1:3] == ["-C", str(tmp_path/"nooshare-monorepo-ci"/"nooshare")]:
+            op = args[3]
+            if op == "checkout":
+                Path(args[2], "README.md").write_text("fixture")
+            if op == "rev-parse" and args[-1] == "HEAD":
+                return subprocess.CompletedProcess(args, 0, "a"*40+"\n", "")
+            if op == "rev-parse" and args[-1] == "HEAD^{tree}":
+                return subprocess.CompletedProcess(args, 0, "b"*40+"\n", "")
+            if op == "remote":
+                return subprocess.CompletedProcess(args, 0, ci.REMOTE+"\n", "")
+            if op == "ls-files":
+                if "--stage" in args:
+                    out = b"100644 " + b"c"*40 + b" 0\tREADME.md\0"
+                else:
+                    out = b"README.md\0"
+                return subprocess.CompletedProcess(args, 0, out, b"")
+        return subprocess.CompletedProcess(args, 0, "", "")
+    monkeypatch.setattr(ci.subprocess, "run", fake_run)
+    result = ci.checkout("a"*40)
+    args, kwargs = next(c for c in calls if "fetch" in c[0])
+    assert "temporary-test-token" not in " ".join(args)
+    expected = base64.b64encode(b"x-access-token:temporary-test-token").decode()
+    assert kwargs["env"]["GIT_CONFIG_VALUE_0"] == "AUTHORIZATION: basic " + expected
+    assert result["tracked_file_count"] == 1
+    assert "MATRIX_REPO_READ_TOKEN" not in os.environ
+
+def test_invalid_sha_rejected_before_fetch(monkeypatch):
+    monkeypatch.setenv("MATRIX_REPO_READ_TOKEN", "test-token")
+    with pytest.raises(ValueError):
+        ci.checkout("not-sha")
+
+def test_checkout_requires_token(tmp_path, monkeypatch):
+    monkeypatch.delenv("MATRIX_REPO_READ_TOKEN", raising=False)
+    monkeypatch.setenv("RUNNER_TEMP", str(tmp_path))
+    with pytest.raises(RuntimeError):
+        ci.checkout("a"*40)
+
+def test_go_counts_keep_skip_separate():
+    output = "--- PASS: TestA\n--- SKIP: TestB\n"
+    assert ci.counts(["go","test"], output) == {"passed":1,"skipped":1,"failed":0}
+
+def test_pytest_counts():
+    assert ci.counts(["uv","run","pytest"], "5 passed, 1 skipped") == {
+        "passed":5,"skipped":1,"failed":0
+    }

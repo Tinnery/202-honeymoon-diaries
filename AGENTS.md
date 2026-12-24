@@ -25,6 +25,9 @@
 | 扩展仓矩阵开发网关 | `.github/scripts/extended_matrix_dev.py` |
 | 扩展仓矩阵开发测试 | `.github/scripts/test_extended_matrix_dev.py` |
 | 扩展仓矩阵开发工作流 | `.github/workflows/extended-matrix-dev.yml` |
+| NooShare Monorepo CI | `.github/scripts/nooshare_monorepo_ci.py` |
+| NooShare Monorepo CI tests | `.github/scripts/test_nooshare_monorepo_ci.py` |
+| NooShare Monorepo CI workflow | `.github/workflows/nooshare-monorepo-ci.yml` |
 
 测试执行：
 
@@ -67,7 +70,16 @@ Issue 驱动的 Extended Matrix Dev 请求必须由仓库所有者发起，使�
 
 测试执行不接受 Issue 中的任意 Shell 命令；测试 Profile 和命令映射由本仓库版本控制的可信脚本维护。报告必须列明每个 Repo 的 Commit SHA、测试命令、通过/失败/跳过数量和未运行原因。
 
-## E. 验证原则
+## E. NooShare Monorepo CI
+
+- This separate trial validates only the selected modules synchronized into private `Tinnery/nooshare`; it is not a Matrix member, design authority, or replacement for the 101 seven-repository Matrix Dev Gateway.
+- Requests use `[nooshare-monorepo-ci]` and one fenced JSON object with `schema_version=nooshare.monorepo-ci.request.v1`, `repository=Tinnery/nooshare`, `profile=unit|quant-db-integration|full`, and a full 40-character commit SHA. Only the repository owner can trigger it. Arbitrary commands, branches, and mutable refs are rejected.
+- The private source read token is available only to the exact-SHA fetch step; it is not persisted in Git remote configuration and is not passed to tests. Tests receive no `PROPOSAL`, private DB key, or RustFS credentials.
+- Execution uses an ephemeral GitHub-hosted runner and disposable PostgreSQL 18 service. Shared DEV/STABLE databases are not used; private source and results are not uploaded as public artifacts.
+- Acquisition, Ingestion, and `nooshare_db` retain local dependency locks, build roots, and test entrypoints. This workflow does not claim seven-repository integration parity or transfer implementation write authority.
+- `unit` records database integration skips; `quant-db-integration` requires the disposable PostgreSQL path; `full` adds Go vet and DB package build. Passed, skipped, and failed remain separate.
+
+## F. 验证原则
 
 - 修改探针或只读查询程序后必须运行对应测试。
 - 测试报告必须区分实际通过、跳过和真实数据库集成验证。
