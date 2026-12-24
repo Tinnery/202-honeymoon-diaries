@@ -58,7 +58,7 @@ def test_checkout_fetch_token_is_not_in_remote_or_command(tmp_path, monkeypatch)
     monkeypatch.setenv("MATRIX_REPO_READ_TOKEN", "temporary-test-token")
     calls = []
     def fake_run(args, **kwargs):
-        calls.append((args, kwargs))
+        calls.append((args, dict(kwargs.get("env") or {})))
         if args[1] == "init":
             Path(args[-1]).mkdir(parents=True, exist_ok=True)
         if args[1:3] == ["-C", str(tmp_path/"nooshare-monorepo-ci"/"nooshare")]:
