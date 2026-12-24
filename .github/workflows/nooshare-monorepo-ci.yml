@@ -1,0 +1,99 @@
+name: NooShare Monorepo CI
+
+on:
+  push:
+    branches: [main]
+    paths: ['.github/scripts/nooshare_monorepo_ci.py', '.github/scripts/test_nooshare_monorepo_ci.py', '.github/workflows/nooshare-monorepo-ci.yml', 'AGENTS.md']
+  pull_request:
+    branches: [main]
+    paths: ['.github/scripts/nooshare_monorepo_ci.py', '.github/scripts/test_nooshare_monorepo_ci.py', '.github/workflows/nooshare-monorepo-ci.yml', 'AGENTS.md']
+  issues:
+    types: [opened]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nooshare-monorepo-ci-${{ github.event.issue.number || github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  static-checks:
+    if: github.event_name == 'push' || github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install --quiet pytest
+      - run: python -m pytest .github/scripts/test_nooshare_monorepo_ci.py -v
+
+  nooshare-monorepo:
+    if: >-
+      github.event_name == 'issues' &&
+      github.event.action == 'opened' &&
+      github.event.issue.user.login == 'Tinnery' &&
+      startsWith(github.event.issue.title, '[nooshare-monorepo-ci]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    environment: dev-infrastructure
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: ingestion_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d ingestion_test"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.4'
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+      - name: Validate owner-issued immutable request
+        id: request
+        env:
+          ISSUE_BODY: ${{ github.event.issue.body }}
+        run: python .github/scripts/nooshare_monorepo_ci.py validate
+      # Read token is available only to this private source-fetch step.
+      - name: Fetch exact private NooShare commit
+        env:
+          MATRIX_REPO_READ_TOKEN: ${{ secrets.MATRIX_REPO_READ_TOKEN }}
+          CI_COMMIT_SHA: ${{ steps.request.outputs.commit }}
+        run: python .github/scripts/nooshare_monorepo_ci.py checkout
+      - name: Run selected NooShare module profile
+        env:
+          CI_PROFILE: ${{ steps.request.outputs.profile }}
+          CI_COMMIT_SHA: ${{ steps.request.outputs.commit }}
+          RUNNER_TEMP: ${{ runner.temp }}
+        run: python .github/scripts/nooshare_monorepo_ci.py run
+      - name: Publish security boundary
+        if: always()
+        run: |
+          {
+            echo
+            echo "## Security and source boundary"
+            echo "- The read token is supplied only to the source-fetch step and is not stored in Git config."
+            echo "- Tests receive no Matrix token, PROPOSAL, Pro DB key, or RustFS credentials."
+            echo "- PostgreSQL uses only the ephemeral service attached to this job."
+            echo "- Private source, manifests, and test outputs are not uploaded as public artifacts."
+            echo "- This selected-module CI does not replace the 101 seven-repository Matrix gateway or transfer write authority."
+          } >> "$GITHUB_STEP_SUMMARY"

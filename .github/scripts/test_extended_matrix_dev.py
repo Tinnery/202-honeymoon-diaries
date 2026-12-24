@@ -31,7 +31,7 @@ class TestValidateIssueBody:
     "repositories": [
         {
             "name": "nooshare-extraction",
-            "commit": "a" * 40
+            "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
         }
     ]
 }
