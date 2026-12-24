@@ -1,0 +1,75 @@
+name: Pro Database Read (Encrypted)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/db-read.yml'
+      - '.github/scripts/db_reader.py'
+      - '.github/scripts/test_db_reader.py'
+      - '.github/scripts/db_reader_request_public.pem'
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/db-read.yml'
+      - '.github/scripts/db_reader.py'
+      - '.github/scripts/test_db_reader.py'
+      - '.github/scripts/db_reader_request_public.pem'
+  # Authenticated owner creates an issue; its body contains encrypted request data only.
+  issues:
+    types: [opened]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pro-db-read-${{ github.event.issue.number || github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  static-checks:
+    if: github.event_name == 'push' || github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install test dependencies
+        run: pip install --quiet 'psycopg[binary]>=3.2' 'cryptography>=43' pytest
+      - name: Run database reader unit tests
+        run: python -m pytest .github/scripts/test_db_reader.py .github/scripts/test_probe.py -v
+
+  db-read:
+    if: >-
+      github.event_name == 'issues' &&
+      github.event.action == 'opened' &&
+      github.event.issue.user.login == 'Tinnery' &&
+      startsWith(github.event.issue.title, '[db-read]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: dev-infrastructure
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install tunnel and database dependencies
+        run: |
+          sudo apt-get -o Acquire::Retries=5 -o Acquire::ForceIPv4=true update -qq
+          sudo apt-get -o Acquire::Retries=5 -o Acquire::ForceIPv4=true install -y -qq stunnel4
+          pip install --quiet 'psycopg[binary]>=3.2' 'cryptography>=43'
+      - name: Execute encrypted read-only query
+        env:
+          PROPOSAL: ${{ secrets.PROPOSAL }}
+          DB_READER_REQUEST_PRIVATE_KEY: ${{ secrets.DB_READER_REQUEST_PRIVATE_KEY }}
+        run: python .github/scripts/db_reader.py
+      - name: Upload encrypted result or sanitized failure diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pro-db-read-${{ github.run_id }}
+          path: ${{ runner.temp }}/pro-db-read/*
+          if-no-files-found: ignore
+          retention-days: 1

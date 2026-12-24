@@ -1,0 +1,246 @@
+name: Extended Matrix Dev Gateway
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/scripts/extended_matrix_dev.py'
+      - '.github/scripts/test_extended_matrix_dev.py'
+      - '.github/workflows/extended-matrix-dev.yml'
+      - 'AGENTS.md'
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/scripts/extended_matrix_dev.py'
+      - '.github/scripts/test_extended_matrix_dev.py'
+      - '.github/workflows/extended-matrix-dev.yml'
+      - 'AGENTS.md'
+  issues:
+    types: [opened]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: extended-matrix-dev-${{ github.event.issue.number || github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  static-checks:
+    if: github.event_name == 'push' || github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d postgres"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DB_READER_TEST_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/postgres
+      PROBE_TEST_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/postgres
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install test dependencies
+        run: python -m pip install --quiet 'psycopg[binary]>=3.2' 'cryptography>=43' pytest
+      - name: Run 202 unit tests
+        run: >-
+          python -m pytest
+          .github/scripts/test_extended_matrix_dev.py
+          -v
+
+  extended-matrix-dev:
+    if: >-
+      github.event_name == 'issues' &&
+      github.event.action == 'opened' &&
+      github.ref == 'refs/heads/main' &&
+      github.event.issue.user.login == 'Tinnery' &&
+      startsWith(github.event.issue.title, '[extended-matrix-dev]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    environment: dev-infrastructure
+    services:
+      postgres16:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d postgres"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+      postgres18:
+        image: postgres:18
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: extraction_test
+        ports:
+          - 5433:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d extraction_test"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - name: Checkout 202 controller
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+
+      - name: Validate owner-issued request
+        id: request
+        run: python .github/scripts/extended_matrix_dev.py validate
+
+      # The Matrix read token is exposed only to this one checkout step.
+      - name: Checkout exact Matrix commits
+        id: checkout
+        env:
+          MATRIX_REPO_READ_TOKEN: ${{ secrets.MATRIX_REPO_READ_TOKEN }}
+        run: python .github/scripts/extended_matrix_dev.py checkout
+
+      - name: Unit tests — Extraction
+        id: extraction
+        if: ${{ always() && steps.request.outcome == 'success' && steps.checkout.outcome == 'success' && (steps.request.outputs.profile == 'unit' || steps.request.outputs.profile == 'full') }}
+        working-directory: ${{ runner.temp }}/extended-matrix-dev/repos/nooshare-extraction
+        run: |
+          set -euo pipefail
+          uv sync --frozen --extra dev
+          uv run --frozen pytest tests/ -v
+
+      - name: Unit tests — Annual Semi
+        id: annual_semi
+        if: ${{ always() && steps.request.outcome == 'success' && steps.checkout.outcome == 'success' && (steps.request.outputs.profile == 'unit' || steps.request.outputs.profile == 'full') }}
+        working-directory: ${{ runner.temp }}/extended-matrix-dev/repos/nooshare-annual-semi
+        run: |
+          set -euo pipefail
+          uv sync --frozen --extra dev
+          uv run --frozen pytest tests/ -v
+
+      - name: Unit tests — Research
+        id: research
+        if: ${{ always() && steps.request.outcome == 'success' && steps.checkout.outcome == 'success' && (steps.request.outputs.profile == 'unit' || steps.request.outputs.profile == 'full') }}
+        working-directory: ${{ runner.temp }}/extended-matrix-dev/repos/nooshare-research
+        run: |
+          set -euo pipefail
+          uv sync --frozen --extra dev
+          uv run --frozen pytest tests/ -v
+
+      - name: Unit tests — Base
+        id: base
+        if: ${{ always() && steps.request.outcome == 'success' && steps.checkout.outcome == 'success' && (steps.request.outputs.profile == 'unit' || steps.request.outputs.profile == 'full') }}
+        working-directory: ${{ runner.temp }}/extended-matrix-dev/repos/nooshare-base
+        run: |
+          set -euo pipefail
+          uv sync --frozen --extra dev
+          uv run --frozen pytest tests/ -v
+
+      - name: Unit tests — Flows
+        id: flows
+        if: ${{ always() && steps.request.outcome == 'success' && steps.checkout.outcome == 'success' && (steps.request.outputs.profile == 'unit' || steps.request.outputs.profile == 'full') }}
+        working-directory: ${{ runner.temp }}/extended-matrix-dev/repos/nooshare-flows
+        run: |
+          set -euo pipefail
+          uv sync --frozen --extra dev
+          uv run --frozen pytest tests/ -v
+
+      - name: Unit tests — Radar
+        id: radar
+        if: ${{ always() && steps.request.outcome == 'success' && steps.checkout.outcome == 'success' && (steps.request.outputs.profile == 'unit' || steps.request.outputs.profile == 'full') }}
+        working-directory: ${{ runner.temp }}/extended-matrix-dev/repos/nooshare-radar
+        run: |
+          set -euo pipefail
+          uv sync --frozen --extra dev
+          uv run --frozen pytest tests/ -v
+
+      - name: Unit tests — RAG
+        id: rag
+        if: ${{ always() && steps.request.outcome == 'success' && steps.checkout.outcome == 'success' && (steps.request.outputs.profile == 'unit' || steps.request.outputs.profile == 'full') }}
+        working-directory: ${{ runner.temp }}/extended-matrix-dev/repos/nooshare-rag
+        run: |
+          set -euo pipefail
+          uv sync --frozen --extra dev
+          uv run --frozen pytest tests/ -v
+
+      - name: Unit tests — Orchestrator
+        id: orchestrator
+        if: ${{ always() && steps.request.outcome == 'success' && steps.checkout.outcome == 'success' && (steps.request.outputs.profile == 'unit' || steps.request.outputs.profile == 'full') }}
+        working-directory: ${{ runner.temp }}/extended-matrix-dev/repos/nooshare-orchestrator
+        run: |
+          set -euo pipefail
+          uv sync --frozen --extra dev
+          uv run --frozen pytest tests/ -v
+
+      - name: Publish job summary
+        if: always()
+        run: |
+          {
+            echo "## NooShare Extended Matrix Dev Gateway"
+            echo
+            echo "Profile: ${{ steps.request.outputs.profile }}"
+            echo
+            echo "| Repository suite | Outcome |"
+            echo "|---|---|"
+            echo "| Source checkout | ${{ steps.checkout.outcome }} |"
+            echo "| Extraction | ${{ steps.extraction.outcome }} |"
+            echo "| Annual Semi | ${{ steps.annual_semi.outcome }} |"
+            echo "| Research | ${{ steps.research.outcome }} |"
+            echo "| Base | ${{ steps.base.outcome }} |"
+            echo "| Flows | ${{ steps.flows.outcome }} |"
+            echo "| Radar | ${{ steps.radar.outcome }} |"
+            echo "| RAG | ${{ steps.rag.outcome }} |"
+            echo "| Orchestrator | ${{ steps.orchestrator.outcome }} |"
+            echo
+            echo "Private source is checked out directly into this ephemeral runner. No source Artifact is uploaded."
+            echo "Only the checkout step receives MATRIX_REPO_READ_TOKEN. Test steps receive no Matrix token, PROPOSAL or DB reader key."
+          } >> "$GITHUB_STEP_SUMMARY"
+          source_manifest_b64="${{ steps.checkout.outputs.source_manifest_b64 }}"
+          if [ -n "$source_manifest_b64" ]; then
+            python - "$source_manifest_b64" >> "$GITHUB_STEP_SUMMARY" <<'PY'
+          import base64
+          import json
+          import sys
+          data = json.loads(base64.b64decode(sys.argv[1]))
+          print()
+          print("### Exact source revisions")
+          print()
+          print("| Repository | Commit SHA | Tracked files |")
+          print("|---|---|---:|")
+          for repo in data["repositories"]:
+              print(
+                  f"| {repo['repository']} | {repo['commit']} | "
+                  f"{repo['tracked_file_count']} |"
+              )
+          print()
+          print(f"Source lock SHA-256: {data['source_lock_sha256']}")
+          PY
+          elif [ "${{ steps.checkout.outcome }}" = "success" ]; then
+            echo "Source checkout succeeded; manifest output was unavailable. See the checkout log for verified commit SHAs." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Source checkout did not complete; no repository revisions were executed." >> "$GITHUB_STEP_SUMMARY"
+          fi

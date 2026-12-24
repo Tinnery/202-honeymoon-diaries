@@ -1,0 +1,211 @@
+name: Pro Infrastructure Probe
+
+on:
+  # PR and push: only run static checks (no database connection)
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/pro-infrastructure.yml'
+      - '.github/workflows/db-read.yml'
+      - '.github/scripts/pro_infrastructure_probe.py'
+      - '.github/scripts/test_probe.py'
+      - '.github/scripts/db_reader.py'
+      - '.github/scripts/test_db_reader.py'
+      - '.github/scripts/rustfs_object_get.py'
+      - '.github/scripts/test_rustfs_object_get.py'
+      - '.github/scripts/db_reader_request_public.pem'
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/pro-infrastructure.yml'
+      - '.github/workflows/db-read.yml'
+      - '.github/scripts/pro_infrastructure_probe.py'
+      - '.github/scripts/test_probe.py'
+      - '.github/scripts/db_reader.py'
+      - '.github/scripts/test_db_reader.py'
+      - '.github/scripts/rustfs_object_get.py'
+      - '.github/scripts/test_rustfs_object_get.py'
+      - '.github/scripts/db_reader_request_public.pem'
+
+  # Authenticated issue trigger is a fallback for clients without workflow_dispatch support.
+  issues:
+    types: [opened]
+
+  # Manual trigger: run exactly one selected Pro infrastructure probe.
+  workflow_dispatch:
+    inputs:
+      probe_target:
+        description: "Select one read-only probe; RustFS is the default for this task."
+        required: true
+        default: rustfs-object
+        type: choice
+        options:
+          - rustfs-object
+          - postgres
+      rustfs_object_key:
+        description: "Exact Object Key in ju-data (default follows the source filename)."
+        required: true
+        default: sklearn_data.dat
+        type: string
+      artifact_recipient_public_key_b64:
+        description: "RustFS only: reuse result_public_key_b64 from a [db-read] issue whose matching private key you retain; Base64 PEM RSA 2048+."
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pro-infra-probe
+  cancel-in-progress: false
+
+jobs:
+  # Static checks: run on PR and push
+  static-checks:
+    if: github.event_name == 'push' || github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d postgres"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      PROBE_TEST_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/postgres
+
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install dependencies
+        run: |
+          pip install --quiet 'psycopg[binary]>=3.2' 'cryptography>=43' 'boto3>=1.35' pytest
+
+      - name: Run probe and database reader unit tests
+        run: |
+          python -m pytest .github/scripts/test_probe.py .github/scripts/test_db_reader.py .github/scripts/test_rustfs_object_get.py -v
+
+  # Database probe: only run on manual trigger from protected branch
+  probe:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.probe_target == 'postgres'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: dev-infrastructure
+
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install stunnel client
+        run: |
+          sudo apt-get -o Acquire::Retries=5 -o Acquire::ForceIPv4=true update -qq
+          sudo apt-get -o Acquire::Retries=5 -o Acquire::ForceIPv4=true install -y -qq stunnel4
+
+      - name: Probe Pro PostgreSQL
+        env:
+          PROPOSAL: ${{ secrets.PROPOSAL }}
+        run: |
+          pip install --quiet 'psycopg[binary]>=3.2'
+          python .github/scripts/pro_infrastructure_probe.py
+
+      - name: Upload evidence snapshot
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pro-db-inventory-${{ github.run_id }}
+          path: ${{ runner.temp }}/pro-evidence/*
+          if-no-files-found: warn
+          retention-days: 1
+ 
+  # Single-object RustFS retrieval. This job never lists a bucket or writes to RustFS.
+  rustfs-object:
+    if: >-
+      (
+        github.event_name == 'workflow_dispatch' &&
+        github.ref == 'refs/heads/main' &&
+        inputs.probe_target == 'rustfs-object'
+      ) || (
+        github.event_name == 'issues' &&
+        github.event.action == 'opened' &&
+        github.event.issue.user.login == 'Tinnery' &&
+        startsWith(github.event.issue.title, '[rustfs-read]')
+      )
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: dev-infrastructure
+
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install stunnel client
+        run: |
+          sudo apt-get -o Acquire::Retries=5 -o Acquire::ForceIPv4=true update -qq
+          sudo apt-get -o Acquire::Retries=5 -o Acquire::ForceIPv4=true install -y -qq stunnel4
+          python -m pip install --quiet 'boto3>=1.35' 'cryptography>=43'
+
+      - name: Resolve RustFS request parameters
+        id: rustfs-request
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          ISSUE_BODY: ${{ github.event.issue.body }}
+          INPUT_OBJECT_KEY: ${{ inputs.rustfs_object_key }}
+          INPUT_RECIPIENT_PUBLIC_KEY_B64: ${{ inputs.artifact_recipient_public_key_b64 }}
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          if os.environ["EVENT_NAME"] == "issues":
+              payload = json.loads(os.environ.get("ISSUE_BODY") or "")
+              if payload.get("schema_version") != "nooshare.rustfs-object.request.v1":
+                  raise SystemExit("RUSTFS_REQUEST_INVALID_SCHEMA")
+              object_key = "sklearn_data.dat"
+              recipient_key = payload.get("result_public_key_b64", "")
+          else:
+              object_key = os.environ.get("INPUT_OBJECT_KEY") or "sklearn_data.dat"
+              recipient_key = os.environ.get("INPUT_RECIPIENT_PUBLIC_KEY_B64", "")
+
+          if not isinstance(recipient_key, str) or not recipient_key:
+              raise SystemExit("RUSTFS_RECIPIENT_KEY_MISSING")
+          if not isinstance(object_key, str) or object_key != "sklearn_data.dat":
+              raise SystemExit("RUSTFS_OBJECT_KEY_NOT_APPROVED")
+
+          output = Path(os.environ["GITHUB_OUTPUT"])
+          with output.open("a", encoding="utf-8") as stream:
+              stream.write(f"object_key={object_key}\n")
+              stream.write(f"recipient_public_key_b64={recipient_key}\n")
+          PY
+
+      - name: Get exactly one object from ju-data
+        env:
+          PROPOSAL: ${{ secrets.PROPOSAL }}
+          RUSTFS_OBJECT_KEY: ${{ steps.rustfs-request.outputs.object_key }}
+          RUSTFS_ARTIFACT_PUBLIC_KEY_B64: ${{ steps.rustfs-request.outputs.recipient_public_key_b64 }}
+          RUNNER_TEMP: ${{ runner.temp }}
+        run: python .github/scripts/rustfs_object_get.py
+
+      - name: Upload encrypted object and sanitized manifest
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: rustfs-ju-data-object-${{ github.run_id }}
+          path: ${{ runner.temp }}/rustfs-object/*
+          if-no-files-found: warn
+          retention-days: 1
