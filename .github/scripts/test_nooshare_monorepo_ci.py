@@ -22,7 +22,7 @@ def test_bad_request_blocks(text):
         ci.validate_body(text)
 
 @pytest.mark.parametrize(("key","value"), [
-    ("profile","db-integration"), ("repository","other"),
+    ("profile","db-integration"), ("profile",["unit"]), ("repository","other"),
     ("commit","short"), ("commit","A"*40), ("schema_version","wrong")
 ])
 def test_invalid_fields(key, value):
