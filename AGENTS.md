@@ -87,7 +87,7 @@ Issue 驱动的 Extended Matrix Dev 请求必须由仓库所有者发起，使�
 - \`MATRIX_REPO_READ_TOKEN\` 仅提供给固定 SHA fetch 步骤；使用临时 Git HTTP extra-header，不得把 Token 放进 remote URL、命令参数或日志。检出完成后不得保留 Git 凭据；测试不获得 Token、Pro 数据库配置或私钥。
 - 测试只使用 Workflow 内临时、可丢弃的 PostgreSQL 服务；不注入 \`PROPOSAL\`、\`TUNNEL_CONFIG\`、\`PG_CONFIG\` 或 Pro 凭据。失败诊断只能用单次接收方 RSA 公钥进行 RSA-OAEP-SHA256 + AES-256-GCM 混合加密后上传，Artifact 仅保留 1 天；禁止公开明文失败日志、源码、Manifest 或测试输出。
 - \`schema-migrate.yml\` 只接受 Owner 手动 Workflow Dispatch 或 Owner 发起的 \`[schema-migrate]\` Issue；请求必须包含完整 40 位 NooShare SHA。数据库目标严格绑定 \`target_database == confirm_database == PG_CONFIG.pg_db\`，当前 allowlist 仅为 \`nooshare\`。
-- Schema Migration 默认离线 Dry-run，不启动 stunnel。Dry-run 只获得由 \`PG_CONFIG.pg_db\` 派生的目标库名称和虚拟 URL 凭据；不得接触 PostgreSQL 密码、PROPOSAL 或隧道 PSK。Live DDL 才能注入完整 DB / tunnel 配置，并必须同时明确选择 \`operation=apply\`、\`DRY_RUN=false\` 和 \`APPLY_LIVE_DDL=true\`。
+- Schema Migration 默认在 GitHub Actions 临时 PostgreSQL 18 上执行完整 migration rehearsal；不启动 stunnel，也不读取真实数据库密码、PROPOSAL 或隧道 PSK。验证请求的步骤不接触 PG_CONFIG；仅允许的目标名为 `nooshare`。Live DDL 才能注入完整 DB / tunnel 配置，并必须同时明确选择 `operation=apply`、`DRY_RUN=false` 和 `APPLY_LIVE_DDL=true`，且运行脚本再次校验 `target_database == confirm_database == PG_CONFIG.pg_db`。
 - Live DDL 执行前核验真实数据库名、用户、CREATE 权限与 schema inventory，并要求只有空的 \`public\` schema、0 个非系统 relations；执行后核验持久化 Alembic ledger 与当前源码 heads 一致，所有创建的 schema 必须仍处于 Warehouse 的 DDL 权限范围内。
 - Migration rehearsal 结果（含 disposable PostgreSQL schema-only SQL）只能以单次接收方公钥加密后上传；禁止将 SQL、数据库密码或明文诊断写入公共日志或 Artifact。结果必须记录固定源码 Commit / Tree SHA。
 - Warehouse migration ledger 只拥有 \`market\`、\`strategy_lab\`、\`backtest\`、\`tong\`、\`ju\` 的 DDL；本工作流不得扩展到 \`indicators\` 或其他未授权 Schema。真实 DB 初始化不是集成测试，必须走独立 Owner 授权的迁移工作流。
