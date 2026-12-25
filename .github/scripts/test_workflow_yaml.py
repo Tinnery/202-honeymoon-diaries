@@ -36,6 +36,7 @@ def test_schema_migration_workflow_has_safe_defaults_and_explicit_live_gate():
     assert "TUNNEL_CONFIG" not in str(validate.get("env", {}))
     dry_run = next(step for step in steps if step.get("name") == "Run schema migration (disposable PostgreSQL rehearsal)")
     live = next(step for step in steps if step.get("name") == "Run schema migration (live DDL)")
+    verify = next(step for step in steps if step.get("name") == "Run schema migration (read-only verification)")
     assert "secrets.PROPOSAL" not in str(dry_run.get("env", {}))
     assert "secrets.TUNNEL_CONFIG" not in str(dry_run.get("env", {}))
     assert "secrets.PG_CONFIG" not in str(dry_run.get("env", {}))
@@ -49,6 +50,12 @@ def test_schema_migration_workflow_has_safe_defaults_and_explicit_live_gate():
     assert live["env"]["DRY_RUN"] == "false"
     assert live["env"]["APPLY_LIVE_DDL"] == "true"
     assert "127.0.0.1:5432" not in str(live.get("env", {}))
+    assert "secrets.PROPOSAL" in verify["env"]["PROPOSAL"]
+    assert "secrets.TUNNEL_CONFIG" in verify["env"]["TUNNEL_CONFIG"]
+    assert "secrets.PG_CONFIG" in verify["env"]["PG_CONFIG"]
+    assert verify["env"]["OPERATION"] == "${{ steps.request.outputs.operation }}"
+    assert verify["env"]["DRY_RUN"] == "false"
+    assert verify["env"]["APPLY_LIVE_DDL"] == "false"
 
 
 def test_nooshare_ci_uploads_only_encrypted_private_diagnostic_artifact():
