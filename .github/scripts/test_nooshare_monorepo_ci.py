@@ -93,19 +93,17 @@ def test_test_env_is_credential_free(profile, monkeypatch):
         assert env["WAREHOUSE_TEST_PG_PASSWORD"] == "postgres"
 
 
-def test_full_profile_configures_only_disposable_module_databases(monkeypatch):
+def test_full_profile_keeps_database_apply_gate_scoped_to_migrations(monkeypatch):
     for key in (
         "ZSCORE_TEST_DATABASE_URL", "NOOSHARE_DB_URL", "NOOSHARE_DB_APPLY",
         "NOOSHARE_DB_CONFIRM_DATABASE", "DATABASE_URL", "BACKTEST_REQUIRE_DB",
         "STRATEGY_REQUIRE_DB", "PGHOST", "PGPORT", "PGUSER", "PGPASSWORD",
         "PROPOSAL", "TUNNEL_CONFIG", "PG_CONFIG", "MATRIX_REPO_READ_TOKEN",
+        "RUSTFS_ACCESS_KEY", "RUSTFS_SECRET_KEY",
     ):
         monkeypatch.setenv(key, "inherited-shared-value")
     env = ci.test_env("full")
     assert env["ZSCORE_TEST_DATABASE_URL"].endswith("/indicators_ci")
-    assert env["NOOSHARE_DB_URL"].endswith("/backtest_ci")
-    assert env["NOOSHARE_DB_APPLY"] == "1"
-    assert env["NOOSHARE_DB_CONFIRM_DATABASE"] == "backtest_ci"
     assert env["DATABASE_URL"].endswith("/backtest_ci")
     assert env["BACKTEST_REQUIRE_DB"] == "1"
     assert env["STRATEGY_REQUIRE_DB"] == "1"
@@ -115,8 +113,19 @@ def test_full_profile_configures_only_disposable_module_databases(monkeypatch):
     assert env["PGPASSWORD"] == "postgres"
     assert not any(key in env for key in (
         "PROPOSAL", "TUNNEL_CONFIG", "PG_CONFIG", "MATRIX_REPO_READ_TOKEN",
+        "RUSTFS_ACCESS_KEY", "RUSTFS_SECRET_KEY", "NOOSHARE_DB_URL",
+        "NOOSHARE_DB_APPLY", "NOOSHARE_DB_CONFIRM_DATABASE",
     ))
 
+    migration_env = ci.warehouse_migration_env(env)
+    assert migration_env["NOOSHARE_DB_URL"].endswith("/backtest_ci")
+    assert migration_env["NOOSHARE_DB_APPLY"] == "1"
+    assert migration_env["NOOSHARE_DB_CONFIRM_DATABASE"] == "backtest_ci"
+    assert migration_env["warehouse_pg_database"] == "backtest_ci"
+    assert not any(key in migration_env for key in (
+        "PROPOSAL", "TUNNEL_CONFIG", "PG_CONFIG", "MATRIX_REPO_READ_TOKEN",
+        "RUSTFS_ACCESS_KEY", "RUSTFS_SECRET_KEY",
+    ))
 
 def test_unknown_profile_rejected():
     with pytest.raises(ValueError):
