@@ -364,6 +364,17 @@ def dump_disposable_schema(target_db: str) -> str:
     return result.stdout
 
 
+def validate_operation_mode(operation: str, dry_run: bool, apply_live: bool) -> None:
+    if operation == "dry_run" and (not dry_run or apply_live):
+        raise ValueError("dry_run operation requires DRY_RUN=true and APPLY_LIVE_DDL=false")
+    if operation == "apply" and (dry_run or not apply_live):
+        raise ValueError("apply operation requires DRY_RUN=false and APPLY_LIVE_DDL=true")
+    if operation == "verify" and (dry_run or apply_live):
+        raise ValueError("verify operation requires DRY_RUN=false and APPLY_LIVE_DDL=false")
+    if operation not in {"dry_run", "apply", "verify"}:
+        raise ValueError("operation must be dry_run, apply, or verify")
+
+
 def validate_live_database_identity(
     identity: dict[str, Any], target_db: str, expected_user: str
 ) -> dict[str, Any]:
@@ -478,14 +489,10 @@ def main() -> None:
     operation = os.environ.get("OPERATION", "")
     dry_run = os.environ.get("DRY_RUN", "true").lower() == "true"
     apply_live = os.environ.get("APPLY_LIVE_DDL", "false").lower() == "true"
-    if operation == "dry_run" and (not dry_run or apply_live):
-        raise SystemExit("dry_run operation requires DRY_RUN=true and APPLY_LIVE_DDL=false")
-    if operation == "apply" and (dry_run or not apply_live):
-        raise SystemExit("apply operation requires DRY_RUN=false and APPLY_LIVE_DDL=true")
-    if operation == "verify" and (dry_run or apply_live):
-        raise SystemExit("verify operation requires DRY_RUN=false and APPLY_LIVE_DDL=false")
-    if operation not in {"dry_run", "apply", "verify"}:
-        raise SystemExit("operation must be dry_run, apply, or verify")
+    try:
+        validate_operation_mode(operation, dry_run, apply_live)
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from None
 
     private_key = os.environ.get("DIAGNOSTICS_PUBLIC_KEY_B64", "")
     config = parse_infra_config()
