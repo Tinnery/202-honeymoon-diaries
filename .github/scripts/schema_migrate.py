@@ -287,7 +287,7 @@ def run_alembic_migration(config: dict[str, Any], target_db: str, monorepo_dir: 
     env["NOOSHARE_DB_CONFIRM_DATABASE"] = target_db
     env.pop("NOOSHARE_DB_APPLY", None)
     alembic_dir = monorepo_dir / "modules" / "nooshare_db"
-    command = ["alembic", "upgrade", "--sql", "head"] if dry_run else ["alembic", "upgrade", "head"]
+    command = [sys.executable, "-m", "alembic", "upgrade", "--sql", "head"] if dry_run else [sys.executable, "-m", "alembic", "upgrade", "head"]
     if not dry_run:
         env["NOOSHARE_DB_APPLY"] = "1"
     result = subprocess.run(
