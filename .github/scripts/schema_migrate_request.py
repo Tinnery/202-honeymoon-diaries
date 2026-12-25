@@ -21,7 +21,7 @@ def validate_request(data: dict[str, Any]) -> dict[str, Any]:
     if data["schema_version"] != SCHEMA:
         raise ValueError("unsupported schema_version")
     if not isinstance(data["operation"], str) or data["operation"] not in {"dry_run", "apply", "verify"}:
-        raise ValueError("operation must be dry_run or apply")
+        raise ValueError("operation must be dry_run, apply, or verify")
     if not isinstance(data["source_commit"], str) or not re.fullmatch(r"[0-9a-f]{40}", data["source_commit"]):
         raise ValueError("source_commit must be a full lowercase 40-character SHA")
     for key in ("target_database", "confirm_database"):
