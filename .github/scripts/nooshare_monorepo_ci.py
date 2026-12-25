@@ -1,9 +1,18 @@
 from __future__ import annotations
-import base64, json, os, re, subprocess, sys, time
+
+import base64
+import json
+import os
+import re
+import subprocess
+import sys
+import time
 from pathlib import Path
 
+from private_artifact import encrypt_json_artifact, validate_public_key_b64
+
 REPOSITORY = "Tinnery/nooshare"
-SCHEMA = "nooshare.monorepo-ci.request.v1"
+SCHEMA = "nooshare.monorepo-ci.request.v2"
 PROFILES = {"unit", "quant-db-integration", "full"}
 REMOTE = "https://github.com/Tinnery/nooshare.git"
 PG_URL = "postgres://postgres:postgres@127.0.0.1:5432/ingestion_test?sslmode=disable"
@@ -15,6 +24,7 @@ PROJECTS = (
     ("cninfo", "modules/acquisition/cninfo", ["--group", "dev"]),
 )
 
+
 def validate_body(body):
     fence = chr(96) * 3
     blocks = re.findall(re.escape(fence) + r"json\s*(.*?)" + re.escape(fence), body or "", re.S | re.I)
@@ -24,9 +34,9 @@ def validate_body(body):
         data = json.loads(blocks[0])
     except json.JSONDecodeError as exc:
         raise ValueError(f"Invalid JSON: {exc.msg}") from exc
-    keys = {"schema_version", "profile", "repository", "commit"}
+    keys = {"schema_version", "profile", "repository", "commit", "diagnostic_public_key_b64"}
     if not isinstance(data, dict) or set(data) != keys:
-        raise ValueError("Request keys do not match the fixed schema")
+        raise ValueError("Request keys do not match the fixed v2 schema")
     if not isinstance(data["schema_version"], str) or data["schema_version"] != SCHEMA:
         raise ValueError("Unsupported schema_version")
     if not isinstance(data["repository"], str) or data["repository"] != REPOSITORY:
@@ -35,10 +45,16 @@ def validate_body(body):
         raise ValueError("Unsupported profile")
     if not isinstance(data["commit"], str) or not re.fullmatch(r"[0-9a-f]{40}", data["commit"]):
         raise ValueError("commit must be a full lowercase 40-character SHA")
+    validate_public_key_b64(data["diagnostic_public_key_b64"])
     return data
 
+
 def git(args, env=None, text=True):
-    return subprocess.run(["git", *args], env=env, check=True, capture_output=True, text=text, timeout=120)
+    return subprocess.run(
+        ["git", *args], env=env, check=True, capture_output=True,
+        text=text, timeout=120
+    )
+
 
 def checkout(commit):
     if not re.fullmatch(r"[0-9a-f]{40}", commit or ""):
@@ -107,31 +123,32 @@ def checkout(commit):
         print(json.dumps(manifest, indent=2))
         return manifest
     finally:
-        token = ""
         os.environ.pop("MATRIX_REPO_READ_TOKEN", None)
+
 
 def test_env(profile):
     if profile not in PROFILES:
         raise ValueError("unsupported profile")
     env = os.environ.copy()
-    for key in ("MATRIX_REPO_READ_TOKEN", "PROPOSAL", "DB_READER_REQUEST_PRIVATE_KEY",
-                "INGEST_TEST_DATABASE_URL", "INGEST_LISTING_TEST_ADMIN_DATABASE_URL",
-                "INGEST_REQUIRE_DB_TESTS", "WAREHOUSE_TEST_PG_HOST", "WAREHOUSE_TEST_PG_PORT",
-                "WAREHOUSE_TEST_PG_USER", "WAREHOUSE_TEST_PG_PASSWORD"):
+    for key in (
+        "MATRIX_REPO_READ_TOKEN", "PROPOSAL", "DB_READER_REQUEST_PRIVATE_KEY",
+        "INGEST_TEST_DATABASE_URL", "INGEST_LISTING_TEST_ADMIN_DATABASE_URL",
+        "INGEST_REQUIRE_DB_TESTS", "WAREHOUSE_TEST_PG_HOST", "WAREHOUSE_TEST_PG_PORT",
+        "WAREHOUSE_TEST_PG_USER", "WAREHOUSE_TEST_PG_PASSWORD",
+    ):
         env.pop(key, None)
     if profile in {"quant-db-integration", "full"}:
         env.update({
             "INGEST_TEST_DATABASE_URL": PG_URL,
             "INGEST_LISTING_TEST_ADMIN_DATABASE_URL": PG_ADMIN_URL,
             "INGEST_REQUIRE_DB_TESTS": "1",
-            # Warehouse migration tests connect directly to the same disposable
-            # PostgreSQL service using this test-only account configuration.
             "WAREHOUSE_TEST_PG_HOST": "127.0.0.1",
             "WAREHOUSE_TEST_PG_PORT": "5432",
             "WAREHOUSE_TEST_PG_USER": "postgres",
             "WAREHOUSE_TEST_PG_PASSWORD": "postgres",
         })
     return env
+
 
 def counts(command, output):
     if command[:2] == ["go", "test"]:
@@ -140,7 +157,9 @@ def counts(command, output):
             "skipped": len(re.findall(r"^--- SKIP:", output, re.M)),
             "failed": len(re.findall(r"^--- FAIL:", output, re.M)),
         }
-    summaries = re.findall(r"^=+\s*(.*?)\s+in\s+[\d.]+s\s*=+\s*$", output, re.M)
+    summaries = re.findall(
+        r"^\s*(?:=+\s*)?(.*?)\s+in\s+[\d.]+s\s*(?:=+)?\s*$", output, re.M
+    )
     if not summaries:
         return {"passed": 0, "skipped": 0, "failed": 0}
     totals = {"passed": 0, "skipped": 0, "failed": 0}
@@ -156,6 +175,7 @@ def counts(command, output):
         totals[labels[label]] += int(count)
     return totals
 
+
 def run_profile(profile, commit):
     if profile not in PROFILES:
         raise ValueError("unsupported profile")
@@ -163,30 +183,47 @@ def run_profile(profile, commit):
     root = base / "nooshare"
     if not root.is_dir() or git(["-C", str(root), "rev-parse", "HEAD"]).stdout.strip() != commit:
         raise RuntimeError("fixed-SHA source checkout missing or mismatched")
-    env, rows = test_env(profile), []
+    env, rows, private_failures = test_env(profile), [], []
 
     def step(name, command, cwd):
         started = time.monotonic()
         try:
-            result = subprocess.run(command, cwd=cwd, env=env, capture_output=True, text=True, timeout=1200)
+            result = subprocess.run(
+                command, cwd=cwd, env=env, capture_output=True, text=True, timeout=1200
+            )
             output = (result.stdout or "") + (result.stderr or "")
-            item = {"name": name, "status": "passed" if result.returncode == 0 else "failed",
-                    "exit_code": result.returncode, "seconds": round(time.monotonic()-started, 2),
-                    **counts(command, output)}
+            item = {
+                "name": name, "status": "passed" if result.returncode == 0 else "failed",
+                "exit_code": result.returncode, "seconds": round(time.monotonic()-started, 2),
+                **counts(command, output),
+            }
             rows.append(item)
-            print("\n=== " + name + ": " + item["status"] + " ===")
             if result.returncode != 0:
-                print("Private-source failure diagnostics are withheld from this public CI log.")
+                private_failures.append({
+                    "name": name, "command": command, "exit_code": result.returncode,
+                    "stdout": result.stdout or "", "stderr": result.stderr or "",
+                })
+            print("\n=== " + name + ": " + item["status"] + " ===")
             return result.returncode == 0
-        except subprocess.TimeoutExpired:
-            rows.append({"name": name, "status": "failed", "exit_code": -1,
-                         "seconds": round(time.monotonic()-started, 2),
-                         "passed": 0, "skipped": 0, "failed": 1})
+        except subprocess.TimeoutExpired as exc:
+            rows.append({
+                "name": name, "status": "failed", "exit_code": -1,
+                "seconds": round(time.monotonic()-started, 2),
+                "passed": 0, "skipped": 0, "failed": 1,
+            })
+            private_failures.append({
+                "name": name, "command": command, "exit_code": -1,
+                "stdout": exc.stdout.decode(errors="replace") if isinstance(exc.stdout, bytes) else (exc.stdout or ""),
+                "stderr": exc.stderr.decode(errors="replace") if isinstance(exc.stderr, bytes) else (exc.stderr or ""),
+                "timed_out": True,
+            })
             return False
 
     def skipped(name, reason):
-        rows.append({"name": name, "status": "skipped", "reason": reason,
-                     "exit_code": None, "seconds": 0, "passed": 0, "skipped": 0, "failed": 0})
+        rows.append({
+            "name": name, "status": "skipped", "reason": reason,
+            "exit_code": None, "seconds": 0, "passed": 0, "skipped": 0, "failed": 0,
+        })
 
     for label, rel, extra in PROJECTS:
         cwd = root / rel
@@ -217,7 +254,9 @@ def run_profile(profile, commit):
     skipped_tests = sum(r["skipped"] for r in rows)
     failed_tests = sum(r["failed"] for r in rows)
     manifest = json.loads((base / "source-manifest.json").read_text())
-    overall = "failed" if failed or failed_tests else ("passed_with_skips" if skipped_commands or skipped_tests else "passed")
+    overall = "failed" if failed or failed_tests else (
+        "passed_with_skips" if skipped_commands or skipped_tests else "passed"
+    )
     report = [
         f"Repository: {REPOSITORY}", f"Commit: {commit}", f"Profile: {profile}",
         f"Tracked files: {manifest['tracked_file_count']}",
@@ -227,15 +266,34 @@ def run_profile(profile, commit):
         "| Command | Status | Passed | Skipped | Failed | Seconds |",
         "|---|---:|---:|---:|---:|---:|",
     ]
-    report.extend(f"| {r['name']} | {r['status']} | {r['passed']} | {r['skipped']} | {r['failed']} | {r['seconds']} |" for r in rows)
+    report.extend(
+        f"| {r['name']} | {r['status']} | {r['passed']} | {r['skipped']} | {r['failed']} | {r['seconds']} |"
+        for r in rows
+    )
     report.extend(["", f"Overall: {overall}"])
+
+    if private_failures:
+        public_key = os.environ.get("CI_DIAGNOSTIC_PUBLIC_KEY_B64", "")
+        if not public_key:
+            raise RuntimeError("encrypted diagnostics key is required when a private test fails")
+        diagnostic_path = Path(os.environ.get("RUNNER_TEMP", "/tmp")) / "nooshare-monorepo-ci-diagnostics" / "diagnostics.enc.json"
+        encrypted = encrypt_json_artifact({
+            "schema_version": "nooshare.monorepo-ci.diagnostics.v1",
+            "repository": REPOSITORY, "commit": commit, "profile": profile,
+            "failures": private_failures,
+        }, public_key, diagnostic_path)
+        report.extend(["", f"Private diagnostics: encrypted artifact SHA-256 {encrypted['sha256']}"])
+
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary:
         with open(summary, "a", encoding="utf-8") as f:
             f.write("\n## NooShare Monorepo fixed-SHA CI\n\n" + "\n".join(report) + "\n")
-    print(json.dumps({"repository": REPOSITORY, "commit": commit, "profile": profile,
-                      "overall": overall, "commands": rows}, indent=2))
+    print(json.dumps({
+        "repository": REPOSITORY, "commit": commit, "profile": profile,
+        "overall": overall, "commands": rows,
+    }, indent=2))
     return 1 if failed or failed_tests else 0
+
 
 def main():
     if len(sys.argv) != 2 or sys.argv[1] not in {"validate", "checkout", "run"}:
@@ -247,12 +305,19 @@ def main():
         if path:
             with open(path, "a", encoding="utf-8") as f:
                 f.write(f"profile={data['profile']}\ncommit={data['commit']}\n")
-        print(json.dumps(data, indent=2))
+                f.write(f"diagnostic_public_key_b64={data['diagnostic_public_key_b64']}\n")
+        print(json.dumps({
+            "schema_version": data["schema_version"], "profile": data["profile"],
+            "repository": data["repository"], "commit": data["commit"],
+            "diagnostic_public_key_present": True,
+        }, indent=2))
     elif mode == "checkout":
         checkout(os.environ.get("CI_COMMIT_SHA", ""))
     else:
-        raise SystemExit(run_profile(os.environ.get("CI_PROFILE", ""),
-                                     os.environ.get("CI_COMMIT_SHA", "")))
+        raise SystemExit(run_profile(
+            os.environ.get("CI_PROFILE", ""), os.environ.get("CI_COMMIT_SHA", "")
+        ))
+
 
 if __name__ == "__main__":
     main()
