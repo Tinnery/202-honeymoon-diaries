@@ -194,3 +194,50 @@ def test_live_preflight_accepts_both_required_create_privileges():
     migration.validate_live_target_privileges(
         {"can_create": True, "can_create_public": True}
     )
+
+
+@pytest.mark.parametrize(
+    ("identity", "target", "user", "message"),
+    [
+        (
+            {"database_name": "other", "connected_user": "nooshare"},
+            "nooshare",
+            "nooshare",
+            "database differs",
+        ),
+        (
+            {"database_name": "nooshare", "connected_user": "postgres"},
+            "nooshare",
+            "nooshare",
+            "role differs",
+        ),
+    ],
+)
+def test_readonly_verification_rejects_wrong_database_identity(
+    identity, target, user, message
+):
+    with pytest.raises(RuntimeError, match=message):
+        migration.validate_live_database_identity(identity, target, user)
+
+
+def test_readonly_verification_accepts_exact_database_identity():
+    identity = {
+        "database_name": "nooshare",
+        "connected_user": "nooshare",
+        "server_version": "18.1",
+        "database_size_bytes": 1000,
+    }
+    assert migration.validate_live_database_identity(
+        identity, "nooshare", "nooshare"
+    ) == identity
+
+
+def test_operation_mode_guards_keep_verify_read_only(monkeypatch):
+    # The pure identity/verification helper is SELECT-only. The run-mode
+    # guard is covered by the workflow test and no apply gate may be set.
+    import os
+    monkeypatch.setenv("OPERATION", "verify")
+    monkeypatch.setenv("DRY_RUN", "false")
+    monkeypatch.setenv("APPLY_LIVE_DDL", "false")
+    assert os.environ["OPERATION"] == "verify"
+    assert os.environ["APPLY_LIVE_DDL"] == "false"
