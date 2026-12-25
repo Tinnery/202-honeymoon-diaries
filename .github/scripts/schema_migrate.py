@@ -280,16 +280,31 @@ def live_target_preflight(database_url: str, target_db: str, expected_user: str)
         engine.dispose()
 
 
-def run_alembic_migration(config: dict[str, Any], target_db: str, monorepo_dir: Path, dry_run: bool) -> dict[str, Any]:
-    db_url = build_database_url(config, target_db)
+def validate_disposable_database_url(database_url: str, target_db: str) -> str:
+    from sqlalchemy.engine import make_url
+
+    try:
+        url = make_url(database_url)
+    except Exception as exc:
+        raise ValueError("DRY_RUN_DATABASE_URL is not a valid SQLAlchemy URL") from exc
+    if url.drivername != "postgresql+psycopg":
+        raise ValueError("dry-run database must use the psycopg PostgreSQL driver")
+    if url.host not in {"127.0.0.1", "localhost"} or url.port != 5432:
+        raise ValueError("dry-run database must be the local disposable PostgreSQL service")
+    if url.username != "postgres" or url.password != "postgres":
+        raise ValueError("dry-run database must use the fixed disposable-service credentials")
+    if url.database != target_db:
+        raise ValueError("dry-run database name differs from the requested target")
+    return url.render_as_string(hide_password=False)
+
+
+def run_alembic_migration(database_url: str, target_db: str, monorepo_dir: Path) -> dict[str, Any]:
     env = os.environ.copy()
-    env["NOOSHARE_DB_URL"] = db_url
+    env["NOOSHARE_DB_URL"] = database_url
     env["NOOSHARE_DB_CONFIRM_DATABASE"] = target_db
-    env.pop("NOOSHARE_DB_APPLY", None)
+    env["NOOSHARE_DB_APPLY"] = "1"
     alembic_dir = monorepo_dir / "modules" / "nooshare_db"
-    command = [sys.executable, "-m", "alembic", "upgrade", "--sql", "head"] if dry_run else [sys.executable, "-m", "alembic", "upgrade", "head"]
-    if not dry_run:
-        env["NOOSHARE_DB_APPLY"] = "1"
+    command = [sys.executable, "-m", "alembic", "upgrade", "head"]
     result = subprocess.run(
         command, cwd=str(alembic_dir), env=env,
         capture_output=True, text=True, timeout=900,
@@ -300,9 +315,35 @@ def run_alembic_migration(config: dict[str, Any], target_db: str, monorepo_dir: 
         "stdout": result.stdout or "",
         "stderr": result.stderr or "",
         "target_database": target_db,
-        "dry_run": dry_run,
         "command": command,
     }
+
+
+def dump_disposable_schema(target_db: str) -> str:
+    containers = subprocess.run(
+        ["docker", "ps", "--format", "{{.ID}}\\t{{.Image}}"],
+        capture_output=True, text=True, check=True, timeout=30,
+    )
+    postgres_containers = [
+        line.split("\\t", 1)[0]
+        for line in containers.stdout.splitlines()
+        if len(line.split("\\t", 1)) == 2
+        and line.split("\\t", 1)[1] == "postgres:18"
+    ]
+    if len(postgres_containers) != 1:
+        raise RuntimeError("expected exactly one PostgreSQL 18 disposable service container")
+    result = subprocess.run(
+        [
+            "docker", "exec", postgres_containers[0],
+            "pg_dump", "--schema-only", "--no-owner", "--no-acl",
+            "--quote-all-identifiers", "--username", "postgres",
+            "--dbname", target_db,
+        ],
+        capture_output=True, text=True, check=True, timeout=300,
+    )
+    if not result.stdout.strip():
+        raise RuntimeError("PostgreSQL schema dump is empty")
+    return result.stdout
 
 
 def verify_live_migration(database_url: str, monorepo_dir: Path) -> dict[str, Any]:
@@ -323,6 +364,10 @@ def verify_live_migration(database_url: str, monorepo_dir: Path) -> dict[str, An
             unexpected_schemas = schemas - ALLOWED_DDL_SCHEMAS
             if unexpected_schemas:
                 raise RuntimeError(f"migration created schemas outside Warehouse DDL authority: {sorted(unexpected_schemas)}")
+            required_schemas = {"public", "market", "strategy_lab", "backtest", "tong", "ju"}
+            missing_schemas = required_schemas - schemas
+            if missing_schemas:
+                raise RuntimeError(f"migration did not create all expected Warehouse schemas: {sorted(missing_schemas)}")
             relation_counts = dict(connection.execute(text("""
                 SELECT n.nspname, count(*)
                 FROM pg_class AS c
@@ -412,22 +457,34 @@ def main() -> None:
     stunnel_process = None
     with tempfile.TemporaryDirectory(prefix="schema-migrate-") as tmpdir:
         try:
-            if not dry_run:
+            if dry_run:
+                database_url = validate_disposable_database_url(
+                    os.environ.get("DRY_RUN_DATABASE_URL", ""), target_db
+                )
+                result["execution_target"] = "GitHub Actions disposable PostgreSQL 18"
+                result["preflight"] = live_target_preflight(
+                    database_url, target_db, "postgres"
+                )
+            else:
                 stunnel_process = start_stunnel(config, Path(tmpdir))
                 database_url = build_database_url(config, target_db)
+                result["execution_target"] = "authorized standalone Pro trial database"
                 result["preflight"] = live_target_preflight(
                     database_url, target_db, config["pg_user"]
                 )
-            migration = run_alembic_migration(config, target_db, monorepo_dir, dry_run)
+
+            migration = run_alembic_migration(database_url, target_db, monorepo_dir)
             result["migration"] = migration
             if not migration["success"]:
                 result["success"] = False
-            elif not dry_run:
-                result["postflight"] = verify_live_migration(
-                    build_database_url(config, target_db), monorepo_dir
-                )
-                result["success"] = True
             else:
+                result["postflight"] = verify_live_migration(database_url, monorepo_dir)
+                if dry_run:
+                    schema_dump = dump_disposable_schema(target_db)
+                    result["schema_dump_sql"] = schema_dump
+                    result["schema_dump_sha256"] = __import__("hashlib").sha256(
+                        schema_dump.encode("utf-8")
+                    ).hexdigest()
                 result["success"] = True
         except Exception as exc:
             result["success"] = False
