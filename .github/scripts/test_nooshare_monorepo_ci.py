@@ -1,19 +1,45 @@
 from __future__ import annotations
-import base64, os, subprocess
+
+import base64
+import os
+import subprocess
 from pathlib import Path
+
 import pytest
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
+
 import nooshare_monorepo_ci as ci
 
-REQ = {"schema_version": ci.SCHEMA, "profile": "full",
-       "repository": ci.REPOSITORY, "commit": "a" * 40}
+
+def public_key_b64():
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    pem = key.public_key().public_bytes(
+        serialization.Encoding.PEM,
+        serialization.PublicFormat.SubjectPublicKeyInfo,
+    )
+    return base64.b64encode(pem).decode("ascii")
+
+
+PUB = public_key_b64()
+REQ = {
+    "schema_version": ci.SCHEMA,
+    "profile": "full",
+    "repository": ci.REPOSITORY,
+    "commit": "a" * 40,
+    "diagnostic_public_key_b64": PUB,
+}
+
 
 def body(data=None):
     fence = chr(96) * 3
     import json
     return fence + "json\n" + json.dumps(data or REQ) + "\n" + fence
 
+
 def test_valid_request():
     assert ci.validate_body(body()) == REQ
+
 
 @pytest.mark.parametrize("text", ["", "bad", body()+body(),
     chr(96)*3 + "json\n{bad}\n" + chr(96)*3])
@@ -21,33 +47,42 @@ def test_bad_request_blocks(text):
     with pytest.raises(ValueError):
         ci.validate_body(text)
 
-@pytest.mark.parametrize(("key","value"), [
-    ("profile","db-integration"), ("profile",["unit"]), ("repository","other"),
-    ("commit","short"), ("commit","A"*40), ("schema_version","wrong")
+
+@pytest.mark.parametrize(("key", "value"), [
+    ("profile", "db-integration"), ("profile", ["unit"]), ("repository", "other"),
+    ("commit", "short"), ("commit", "A"*40), ("schema_version", "wrong"),
+    ("diagnostic_public_key_b64", "bad-key"),
 ])
 def test_invalid_fields(key, value):
-    data = dict(REQ); data[key] = value
+    data = dict(REQ)
+    data[key] = value
     with pytest.raises(ValueError):
         ci.validate_body(body(data))
+
 
 def test_extra_field_rejected():
     with pytest.raises(ValueError):
         ci.validate_body(body(dict(REQ, command="shell")))
 
-@pytest.mark.parametrize("profile", ["unit","quant-db-integration","full"])
+
+@pytest.mark.parametrize("profile", ["unit", "quant-db-integration", "full"])
 def test_test_env_is_credential_free(profile, monkeypatch):
-    for key in ("PROPOSAL","MATRIX_REPO_READ_TOKEN","DB_READER_REQUEST_PRIVATE_KEY",
-                "WAREHOUSE_TEST_PG_HOST","WAREHOUSE_TEST_PG_PORT",
-                "WAREHOUSE_TEST_PG_USER","WAREHOUSE_TEST_PG_PASSWORD"):
+    for key in ("PROPOSAL", "MATRIX_REPO_READ_TOKEN", "DB_READER_REQUEST_PRIVATE_KEY",
+                "WAREHOUSE_TEST_PG_HOST", "WAREHOUSE_TEST_PG_PORT",
+                "WAREHOUSE_TEST_PG_USER", "WAREHOUSE_TEST_PG_PASSWORD"):
         monkeypatch.setenv(key, "inherited-shared-value")
     monkeypatch.setenv("INGEST_TEST_DATABASE_URL", "postgres://shared.invalid/shared")
     env = ci.test_env(profile)
-    assert not any(k in env for k in ("PROPOSAL","MATRIX_REPO_READ_TOKEN","DB_READER_REQUEST_PRIVATE_KEY"))
+    assert not any(k in env for k in (
+        "PROPOSAL", "MATRIX_REPO_READ_TOKEN", "DB_READER_REQUEST_PRIVATE_KEY"
+    ))
     if profile == "unit":
         assert "INGEST_TEST_DATABASE_URL" not in env
         assert "INGEST_REQUIRE_DB_TESTS" not in env
-        assert not any(k in env for k in ("WAREHOUSE_TEST_PG_HOST","WAREHOUSE_TEST_PG_PORT",
-                                          "WAREHOUSE_TEST_PG_USER","WAREHOUSE_TEST_PG_PASSWORD"))
+        assert not any(k in env for k in (
+            "WAREHOUSE_TEST_PG_HOST", "WAREHOUSE_TEST_PG_PORT",
+            "WAREHOUSE_TEST_PG_USER", "WAREHOUSE_TEST_PG_PASSWORD"
+        ))
     else:
         assert env["INGEST_TEST_DATABASE_URL"] == ci.PG_URL
         assert env["INGEST_LISTING_TEST_ADMIN_DATABASE_URL"] == ci.PG_ADMIN_URL
@@ -57,14 +92,17 @@ def test_test_env_is_credential_free(profile, monkeypatch):
         assert env["WAREHOUSE_TEST_PG_USER"] == "postgres"
         assert env["WAREHOUSE_TEST_PG_PASSWORD"] == "postgres"
 
+
 def test_unknown_profile_rejected():
     with pytest.raises(ValueError):
         ci.test_env("db-integration")
+
 
 def test_checkout_fetch_token_is_not_in_remote_or_command(tmp_path, monkeypatch):
     monkeypatch.setenv("RUNNER_TEMP", str(tmp_path))
     monkeypatch.setenv("MATRIX_REPO_READ_TOKEN", "temporary-test-token")
     calls = []
+
     def fake_run(args, **kwargs):
         calls.append((args, dict(kwargs.get("env") or {})))
         if args[1] == "init":
@@ -86,6 +124,7 @@ def test_checkout_fetch_token_is_not_in_remote_or_command(tmp_path, monkeypatch)
                     out = b"README.md\0"
                 return subprocess.CompletedProcess(args, 0, out, b"")
         return subprocess.CompletedProcess(args, 0, "", "")
+
     monkeypatch.setattr(ci.subprocess, "run", fake_run)
     result = ci.checkout("a"*40)
     args, fetch_env = next(c for c in calls if "fetch" in c[0])
@@ -95,10 +134,12 @@ def test_checkout_fetch_token_is_not_in_remote_or_command(tmp_path, monkeypatch)
     assert result["tracked_file_count"] == 1
     assert "MATRIX_REPO_READ_TOKEN" not in os.environ
 
+
 def test_invalid_sha_rejected_before_fetch(monkeypatch):
     monkeypatch.setenv("MATRIX_REPO_READ_TOKEN", "test-token")
     with pytest.raises(ValueError):
         ci.checkout("not-sha")
+
 
 def test_checkout_requires_token(tmp_path, monkeypatch):
     monkeypatch.delenv("MATRIX_REPO_READ_TOKEN", raising=False)
@@ -106,22 +147,25 @@ def test_checkout_requires_token(tmp_path, monkeypatch):
     with pytest.raises(RuntimeError):
         ci.checkout("a"*40)
 
+
 def test_go_counts_keep_skip_separate():
     output = "--- PASS: TestA\n--- SKIP: TestB\n"
-    assert ci.counts(["go","test"], output) == {"passed":1,"skipped":1,"failed":0}
+    assert ci.counts(["go", "test"], output) == {"passed": 1, "skipped": 1, "failed": 0}
+
 
 def test_pytest_counts():
-    output = "================== 5 passed, 1 skipped in 0.42s =================="
-    assert ci.counts(["uv","run","pytest"], output) == {
-        "passed":5,"skipped":1,"failed":0
+    output = "5 passed, 1 skipped in 0.42s\n"
+    assert ci.counts(["uv", "run", "pytest"], output) == {
+        "passed": 5, "skipped": 1, "failed": 0
     }
 
-def test_pytest_counts_ignore_postgres_port_in_error_diagnostics():
+
+def test_pytest_counts_ignore_port_in_error_diagnostics():
     output = (
         "psycopg.OperationalError: connection to server at 127.0.0.1, "
         "port 5432 failed: connection refused\n"
-        "================ 2 failed, 3 passed, 1 skipped in 0.42s ================\n"
+        "2 failed, 3 passed, 1 skipped in 0.42s\n"
     )
-    assert ci.counts(["uv","run","pytest"], output) == {
-        "passed":3,"skipped":1,"failed":2
+    assert ci.counts(["uv", "run", "pytest"], output) == {
+        "passed": 3, "skipped": 1, "failed": 2
     }
