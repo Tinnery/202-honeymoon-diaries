@@ -63,6 +63,7 @@ jobs:
       - name: Execute encrypted read-only query
         env:
           PROPOSAL: ${{ secrets.PROPOSAL }}
+          TUNNEL_CONFIG: ${{ secrets.TUNNEL_CONFIG }}
           PG_CONFIG: ${{ secrets.PG_CONFIG }}
           DB_READER_REQUEST_PRIVATE_KEY: ${{ secrets.DB_READER_REQUEST_PRIVATE_KEY }}
         run: python .github/scripts/db_reader.py
