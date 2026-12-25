@@ -60,7 +60,7 @@ jobs:
           python-version: '3.12'
       - name: Install encrypted artifact dependency
         run: python -m pip install --quiet cryptography
-      - name: Validate owner-issued immutable migration request
+      - name: Validate owner-issued request and bind target to PG_CONFIG
         id: request
         env:
           ISSUE_BODY: ${{ github.event.issue.body }}
@@ -70,7 +70,8 @@ jobs:
           DISPATCH_DRY_RUN: ${{ inputs.dry_run }}
           DISPATCH_APPLY_LIVE_DDL: ${{ inputs.apply_live_ddl }}
           DISPATCH_DIAGNOSTICS_PUBLIC_KEY_B64: ${{ inputs.diagnostics_public_key_b64 }}
-        run: python .github/scripts/schema_migrate.py validate
+          PG_CONFIG: ${{ secrets.PG_CONFIG }}
+        run: python .github/scripts/schema_migrate_request.py
       - name: Fetch exact private NooShare commit
         env:
           MATRIX_REPO_READ_TOKEN: ${{ secrets.MATRIX_REPO_READ_TOKEN }}
@@ -86,7 +87,22 @@ jobs:
         run: |
           sudo apt-get -o Acquire::Retries=5 -o Acquire::ForceIPv4=true update -qq
           sudo apt-get -o Acquire::Retries=5 -o Acquire::ForceIPv4=true install -y -qq stunnel4
-      - name: Run schema migration
+      - name: Run schema migration (offline Dry-run)
+        if: steps.request.outputs.operation == 'dry_run'
+        env:
+          PG_CONFIG: '{"pg_db":"${{ steps.request.outputs.configured_database }}","pg_user":"offline","pg_password":"offline"}'
+          OPERATION: ${{ steps.request.outputs.operation }}
+          TARGET_DATABASE: ${{ steps.request.outputs.target_database }}
+          CONFIRM_DATABASE: ${{ steps.request.outputs.confirm_database }}
+          SOURCE_COMMIT: ${{ steps.request.outputs.source_commit }}
+          DRY_RUN: "true"
+          APPLY_LIVE_DDL: "false"
+          DIAGNOSTICS_PUBLIC_KEY_B64: ${{ steps.request.outputs.diagnostics_public_key_b64 }}
+          MONOREPO_DIR: ${{ runner.temp }}/nooshare-schema-migrate/nooshare
+          RUNNER_TEMP: ${{ runner.temp }}
+        run: python .github/scripts/schema_migrate.py run
+      - name: Run schema migration (live DDL)
+        if: steps.request.outputs.operation == 'apply'
         env:
           PROPOSAL: ${{ secrets.PROPOSAL }}
           TUNNEL_CONFIG: ${{ secrets.TUNNEL_CONFIG }}
@@ -95,8 +111,8 @@ jobs:
           TARGET_DATABASE: ${{ steps.request.outputs.target_database }}
           CONFIRM_DATABASE: ${{ steps.request.outputs.confirm_database }}
           SOURCE_COMMIT: ${{ steps.request.outputs.source_commit }}
-          DRY_RUN: ${{ steps.request.outputs.operation == 'dry_run' }}
-          APPLY_LIVE_DDL: ${{ steps.request.outputs.operation == 'apply' }}
+          DRY_RUN: "false"
+          APPLY_LIVE_DDL: "true"
           DIAGNOSTICS_PUBLIC_KEY_B64: ${{ steps.request.outputs.diagnostics_public_key_b64 }}
           MONOREPO_DIR: ${{ runner.temp }}/nooshare-schema-migrate/nooshare
           RUNNER_TEMP: ${{ runner.temp }}
