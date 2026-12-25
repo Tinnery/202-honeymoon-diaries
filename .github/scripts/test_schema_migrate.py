@@ -107,7 +107,7 @@ def test_offline_alembic_command_does_not_open_network(monkeypatch, tmp_path):
     result = migration.run_alembic_migration(
         {"pg_user": "u", "pg_password": "p"}, "nooshare", tmp_path, True
     )
-    assert captured["command"] == ["alembic", "upgrade", "--sql", "head"]
+    assert captured["command"] == [migration.sys.executable, "-m", "alembic", "upgrade", "--sql", "head"]
     assert "NOOSHARE_DB_APPLY" not in captured["env"]
     assert captured["env"]["NOOSHARE_DB_CONFIRM_DATABASE"] == "nooshare"
     assert result["success"] is True
