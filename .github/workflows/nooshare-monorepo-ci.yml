@@ -3,8 +3,7 @@ name: NooShare Monorepo CI
 on:
   push:
     branches: [main]
-    paths: ['.github/scripts/nooshare_monorepo_ci.py', '.github/scripts/private_artifact.py', '.github/scripts/test_private_artifact.py', '.github/scripts/test_nooshare_monorepo_ci.py', '.github/scripts/schema_migrate.py', '.github/scripts/test_schema_migrate.py', '.github/scripts/schema_migrate_request.py', '.github/scripts/test_schema_migrate_request.py
-          .github/scripts/test_workflow_yaml.py', '.github/workflows/nooshare-monorepo-ci.yml', 'AGENTS.md']
+    paths: ['.github/scripts/nooshare_monorepo_ci.py', '.github/scripts/private_artifact.py', '.github/scripts/test_private_artifact.py', '.github/scripts/test_nooshare_monorepo_ci.py', '.github/scripts/schema_migrate.py', '.github/scripts/test_schema_migrate.py', '.github/scripts/schema_migrate_request.py', '.github/scripts/test_schema_migrate_request.py', '.github/scripts/test_workflow_yaml.py', '.github/workflows/nooshare-monorepo-ci.yml', 'AGENTS.md']
   pull_request:
     branches: [main]
     paths: ['.github/scripts/nooshare_monorepo_ci.py', '.github/scripts/private_artifact.py', '.github/scripts/test_private_artifact.py', '.github/scripts/test_nooshare_monorepo_ci.py', '.github/scripts/schema_migrate.py', '.github/scripts/test_schema_migrate.py', '.github/scripts/schema_migrate_request.py', '.github/scripts/test_schema_migrate_request.py', '.github/workflows/nooshare-monorepo-ci.yml', 'AGENTS.md']
@@ -37,6 +36,7 @@ jobs:
           .github/scripts/test_nooshare_monorepo_ci.py
           .github/scripts/test_schema_migrate.py
           .github/scripts/test_schema_migrate_request.py
+          .github/scripts/test_workflow_yaml.py
           -v
 
   nooshare-monorepo:
