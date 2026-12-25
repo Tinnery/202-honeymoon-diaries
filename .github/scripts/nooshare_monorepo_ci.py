@@ -116,13 +116,20 @@ def test_env(profile):
     env = os.environ.copy()
     for key in ("MATRIX_REPO_READ_TOKEN", "PROPOSAL", "DB_READER_REQUEST_PRIVATE_KEY",
                 "INGEST_TEST_DATABASE_URL", "INGEST_LISTING_TEST_ADMIN_DATABASE_URL",
-                "INGEST_REQUIRE_DB_TESTS"):
+                "INGEST_REQUIRE_DB_TESTS", "WAREHOUSE_TEST_PG_HOST", "WAREHOUSE_TEST_PG_PORT",
+                "WAREHOUSE_TEST_PG_USER", "WAREHOUSE_TEST_PG_PASSWORD"):
         env.pop(key, None)
     if profile in {"quant-db-integration", "full"}:
         env.update({
             "INGEST_TEST_DATABASE_URL": PG_URL,
             "INGEST_LISTING_TEST_ADMIN_DATABASE_URL": PG_ADMIN_URL,
             "INGEST_REQUIRE_DB_TESTS": "1",
+            # Warehouse migration tests connect directly to the same disposable
+            # PostgreSQL service using this test-only account configuration.
+            "WAREHOUSE_TEST_PG_HOST": "127.0.0.1",
+            "WAREHOUSE_TEST_PG_PORT": "5432",
+            "WAREHOUSE_TEST_PG_USER": "postgres",
+            "WAREHOUSE_TEST_PG_PASSWORD": "postgres",
         })
     return env
 
@@ -133,10 +140,21 @@ def counts(command, output):
             "skipped": len(re.findall(r"^--- SKIP:", output, re.M)),
             "failed": len(re.findall(r"^--- FAIL:", output, re.M)),
         }
-    def get(label):
-        m = re.search(r"(\d+) " + label, output)
-        return int(m.group(1)) if m else 0
-    return {"passed": get("passed"), "skipped": get("skipped"), "failed": get("failed")}
+    summaries = re.findall(r"^=+\s*(.*?)\s+in\s+[\d.]+s\s*=+\s*$", output, re.M)
+    if not summaries:
+        return {"passed": 0, "skipped": 0, "failed": 0}
+    totals = {"passed": 0, "skipped": 0, "failed": 0}
+    labels = {
+        "passed": "passed", "xpassed": "passed",
+        "skipped": "skipped", "xfailed": "skipped",
+        "failed": "failed", "error": "failed", "errors": "failed",
+    }
+    for count, label in re.findall(
+        r"\b(\d+)\s+(passed|skipped|failed|xfailed|xpassed|errors?)\b",
+        summaries[-1],
+    ):
+        totals[labels[label]] += int(count)
+    return totals
 
 def run_profile(profile, commit):
     if profile not in PROFILES:

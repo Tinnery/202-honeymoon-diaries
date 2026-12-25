@@ -36,18 +36,26 @@ def test_extra_field_rejected():
 
 @pytest.mark.parametrize("profile", ["unit","quant-db-integration","full"])
 def test_test_env_is_credential_free(profile, monkeypatch):
-    for key in ("PROPOSAL","MATRIX_REPO_READ_TOKEN","DB_READER_REQUEST_PRIVATE_KEY"):
-        monkeypatch.setenv(key, "not-for-tests")
+    for key in ("PROPOSAL","MATRIX_REPO_READ_TOKEN","DB_READER_REQUEST_PRIVATE_KEY",
+                "WAREHOUSE_TEST_PG_HOST","WAREHOUSE_TEST_PG_PORT",
+                "WAREHOUSE_TEST_PG_USER","WAREHOUSE_TEST_PG_PASSWORD"):
+        monkeypatch.setenv(key, "inherited-shared-value")
     monkeypatch.setenv("INGEST_TEST_DATABASE_URL", "postgres://shared.invalid/shared")
     env = ci.test_env(profile)
     assert not any(k in env for k in ("PROPOSAL","MATRIX_REPO_READ_TOKEN","DB_READER_REQUEST_PRIVATE_KEY"))
     if profile == "unit":
         assert "INGEST_TEST_DATABASE_URL" not in env
         assert "INGEST_REQUIRE_DB_TESTS" not in env
+        assert not any(k in env for k in ("WAREHOUSE_TEST_PG_HOST","WAREHOUSE_TEST_PG_PORT",
+                                          "WAREHOUSE_TEST_PG_USER","WAREHOUSE_TEST_PG_PASSWORD"))
     else:
         assert env["INGEST_TEST_DATABASE_URL"] == ci.PG_URL
         assert env["INGEST_LISTING_TEST_ADMIN_DATABASE_URL"] == ci.PG_ADMIN_URL
         assert env["INGEST_REQUIRE_DB_TESTS"] == "1"
+        assert env["WAREHOUSE_TEST_PG_HOST"] == "127.0.0.1"
+        assert env["WAREHOUSE_TEST_PG_PORT"] == "5432"
+        assert env["WAREHOUSE_TEST_PG_USER"] == "postgres"
+        assert env["WAREHOUSE_TEST_PG_PASSWORD"] == "postgres"
 
 def test_unknown_profile_rejected():
     with pytest.raises(ValueError):
@@ -103,6 +111,17 @@ def test_go_counts_keep_skip_separate():
     assert ci.counts(["go","test"], output) == {"passed":1,"skipped":1,"failed":0}
 
 def test_pytest_counts():
-    assert ci.counts(["uv","run","pytest"], "5 passed, 1 skipped") == {
+    output = "================== 5 passed, 1 skipped in 0.42s =================="
+    assert ci.counts(["uv","run","pytest"], output) == {
         "passed":5,"skipped":1,"failed":0
+    }
+
+def test_pytest_counts_ignore_postgres_port_in_error_diagnostics():
+    output = (
+        "psycopg.OperationalError: connection to server at 127.0.0.1, "
+        "port 5432 failed: connection refused\n"
+        "================ 2 failed, 3 passed, 1 skipped in 0.42s ================\n"
+    )
+    assert ci.counts(["uv","run","pytest"], output) == {
+        "passed":3,"skipped":1,"failed":2
     }
