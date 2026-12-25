@@ -95,22 +95,68 @@ def test_request_requires_full_sha_and_exact_keys():
         migration.validate_request(dict(valid, arbitrary_command="whoami"))
 
 
-def test_offline_alembic_command_does_not_open_network(monkeypatch, tmp_path):
+def test_dry_run_database_url_is_confined_to_local_disposable_service():
+    valid = "postgresql+psycopg://postgres:postgres@127.0.0.1:5432/nooshare"
+    assert migration.validate_disposable_database_url(valid, "nooshare") == valid
+
+    invalid_urls = [
+        "postgresql+psycopg://postgres:secret@db.example.com:5432/nooshare",
+        "postgresql+psycopg://postgres:postgres@127.0.0.1:15432/nooshare",
+        "postgresql+psycopg://other:postgres@127.0.0.1:5432/nooshare",
+        "postgresql+psycopg://postgres:postgres@127.0.0.1:5432/nooshare_dev",
+        "postgresql://postgres:postgres@127.0.0.1:5432/nooshare",
+    ]
+    for url in invalid_urls:
+        with pytest.raises(ValueError):
+            migration.validate_disposable_database_url(url, "nooshare")
+
+
+def test_alembic_rehearsal_uses_project_python_and_explicit_target(monkeypatch, tmp_path):
     captured = {}
 
     def fake_run(command, **kwargs):
         captured["command"] = command
         captured["env"] = kwargs["env"]
+        return subprocess.CompletedProcess(command, 0, "migration completed", "")
+
+    for key in (
+        "PROPOSAL", "TUNNEL_CONFIG", "PG_CONFIG",
+        "MATRIX_REPO_READ_TOKEN", "DB_READER_REQUEST_PRIVATE_KEY",
+        "DIAGNOSTICS_PUBLIC_KEY_B64",
+    ):
+        monkeypatch.setenv(key, "private-value")
+    monkeypatch.setattr(migration.subprocess, "run", fake_run)
+    url = "postgresql+psycopg://postgres:postgres@127.0.0.1:5432/nooshare"
+    result = migration.run_alembic_migration(url, "nooshare", tmp_path)
+
+    assert captured["command"] == [
+        migration.sys.executable, "-m", "alembic", "upgrade", "head"
+    ]
+    assert captured["env"]["NOOSHARE_DB_URL"] == url
+    assert captured["env"]["NOOSHARE_DB_CONFIRM_DATABASE"] == "nooshare"
+    assert captured["env"]["NOOSHARE_DB_APPLY"] == "1"
+    assert not any(key in captured["env"] for key in (
+        "PROPOSAL", "TUNNEL_CONFIG", "PG_CONFIG", "MATRIX_REPO_READ_TOKEN",
+        "DB_READER_REQUEST_PRIVATE_KEY", "DIAGNOSTICS_PUBLIC_KEY_B64",
+    ))
+    assert result["success"] is True
+
+
+def test_disposable_schema_dump_uses_postgres_service_container(monkeypatch):
+    calls = []
+
+    def fake_run(command, **kwargs):
+        calls.append(command)
+        if command[:2] == ["docker", "ps"]:
+            return subprocess.CompletedProcess(command, 0, "abc123|postgres:18\n", "")
         return subprocess.CompletedProcess(command, 0, "CREATE SCHEMA market;\n", "")
 
     monkeypatch.setattr(migration.subprocess, "run", fake_run)
-    result = migration.run_alembic_migration(
-        {"pg_user": "u", "pg_password": "p"}, "nooshare", tmp_path, True
-    )
-    assert captured["command"] == [migration.sys.executable, "-m", "alembic", "upgrade", "--sql", "head"]
-    assert "NOOSHARE_DB_APPLY" not in captured["env"]
-    assert captured["env"]["NOOSHARE_DB_CONFIRM_DATABASE"] == "nooshare"
-    assert result["success"] is True
+    dump = migration.dump_disposable_schema("nooshare")
+    assert "CREATE SCHEMA market" in dump
+    assert calls[1][:4] == ["docker", "exec", "abc123", "pg_dump"]
+    assert "--schema-only" in calls[1]
+    assert "--no-owner" in calls[1]
 
 
 def test_private_source_checkout_refuses_missing_token(monkeypatch, tmp_path):

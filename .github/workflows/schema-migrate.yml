@@ -9,7 +9,7 @@ on:
         default: "nooshare"
         type: string
       confirm_database:
-        description: "Must exactly match both the target and PG_CONFIG.pg_db"
+        description: "Must exactly match the explicitly allowlisted trial database nooshare"
         required: true
         type: string
       source_commit:
@@ -17,7 +17,7 @@ on:
         required: true
         type: string
       dry_run:
-        description: "Generate offline SQL only; defaults to safe mode"
+        description: "Rehearse all migrations on an ephemeral PostgreSQL 18 service; never touches Pro"
         required: true
         default: true
         type: boolean
@@ -51,6 +51,20 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     environment: dev-infrastructure
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: nooshare
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d nooshare"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
     steps:
       - uses: actions/checkout@v4
         with:
@@ -60,7 +74,7 @@ jobs:
           python-version: '3.12'
       - name: Install encrypted artifact dependency
         run: python -m pip install --quiet cryptography
-      - name: Validate owner-issued request and bind target to PG_CONFIG
+      - name: Validate owner-issued request without database credentials
         id: request
         env:
           ISSUE_BODY: ${{ github.event.issue.body }}
@@ -70,7 +84,6 @@ jobs:
           DISPATCH_DRY_RUN: ${{ inputs.dry_run }}
           DISPATCH_APPLY_LIVE_DDL: ${{ inputs.apply_live_ddl }}
           DISPATCH_DIAGNOSTICS_PUBLIC_KEY_B64: ${{ inputs.diagnostics_public_key_b64 }}
-          PG_CONFIG: ${{ secrets.PG_CONFIG }}
         run: python .github/scripts/schema_migrate_request.py
       - name: Fetch exact private NooShare commit
         env:
@@ -84,21 +97,25 @@ jobs:
       - name: Install NooShare DB locked environment
         working-directory: ${{ runner.temp }}/nooshare-schema-migrate/nooshare/modules/nooshare_db
         run: uv sync --extra dev --locked
+      - name: Install encrypted evidence dependency in project environment
+        working-directory: ${{ runner.temp }}/nooshare-schema-migrate/nooshare/modules/nooshare_db
+        run: uv pip install --python "$PWD/.venv/bin/python" "cryptography==46.0.4"
       - name: Install stunnel client
         if: steps.request.outputs.operation == 'apply'
         run: |
           sudo apt-get -o Acquire::Retries=5 -o Acquire::ForceIPv4=true update -qq
           sudo apt-get -o Acquire::Retries=5 -o Acquire::ForceIPv4=true install -y -qq stunnel4
-      - name: Run schema migration (offline Dry-run)
+      - name: Run schema migration (disposable PostgreSQL rehearsal)
         if: steps.request.outputs.operation == 'dry_run'
         env:
-          PG_CONFIG: '{"pg_db":"${{ steps.request.outputs.configured_database }}","pg_user":"offline","pg_password":"offline"}'
+          PG_CONFIG: '{"pg_db":"nooshare","pg_user":"offline","pg_password":"offline"}'
           OPERATION: ${{ steps.request.outputs.operation }}
           TARGET_DATABASE: ${{ steps.request.outputs.target_database }}
           CONFIRM_DATABASE: ${{ steps.request.outputs.confirm_database }}
           SOURCE_COMMIT: ${{ steps.request.outputs.source_commit }}
           DRY_RUN: "true"
           APPLY_LIVE_DDL: "false"
+          DRY_RUN_DATABASE_URL: "postgresql+psycopg://postgres:postgres@127.0.0.1:5432/nooshare"
           DIAGNOSTICS_PUBLIC_KEY_B64: ${{ steps.request.outputs.diagnostics_public_key_b64 }}
           MONOREPO_DIR: ${{ runner.temp }}/nooshare-schema-migrate/nooshare
           RUNNER_TEMP: ${{ runner.temp }}
