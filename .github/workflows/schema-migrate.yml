@@ -78,10 +78,12 @@ jobs:
           SOURCE_COMMIT: ${{ steps.request.outputs.source_commit }}
           RUNNER_TEMP: ${{ runner.temp }}
         run: python .github/scripts/schema_migrate.py checkout
-      - name: Install NooShare DB dependencies
-        run: |
-          pip install --quiet -e ${{ runner.temp }}/nooshare-schema-migrate/nooshare/modules/indicators
-          pip install --quiet -e ${{ runner.temp }}/nooshare-schema-migrate/nooshare/modules/nooshare_db
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+      - name: Install NooShare DB locked environment
+        working-directory: ${{ runner.temp }}/nooshare-schema-migrate/nooshare/modules/nooshare_db
+        run: uv sync --extra dev --locked
       - name: Install stunnel client
         if: steps.request.outputs.operation == 'apply'
         run: |
@@ -100,7 +102,7 @@ jobs:
           DIAGNOSTICS_PUBLIC_KEY_B64: ${{ steps.request.outputs.diagnostics_public_key_b64 }}
           MONOREPO_DIR: ${{ runner.temp }}/nooshare-schema-migrate/nooshare
           RUNNER_TEMP: ${{ runner.temp }}
-        run: python .github/scripts/schema_migrate.py run
+        run: uv run --project "${{ runner.temp }}/nooshare-schema-migrate/nooshare/modules/nooshare_db" --no-sync python .github/scripts/schema_migrate.py run
       - name: Run schema migration (live DDL)
         if: steps.request.outputs.operation == 'apply'
         env:
