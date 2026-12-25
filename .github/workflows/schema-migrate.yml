@@ -77,10 +77,6 @@ jobs:
           SOURCE_COMMIT: ${{ steps.request.outputs.source_commit }}
           RUNNER_TEMP: ${{ runner.temp }}
         run: python .github/scripts/schema_migrate.py checkout
-      - name: Install NooShare DB package
-        run: |
-          pip install --quiet -e ./nooshare-schema-placeholder
-        if: false
       - name: Install NooShare DB dependencies
         run: |
           pip install --quiet -e ${{ runner.temp }}/nooshare-schema-migrate/nooshare/modules/indicators
