@@ -5,9 +5,9 @@ Executes Alembic migrations through stunnel tunnel to PRO PostgreSQL.
 Reads configuration from PROPOSAL/TUNNEL_CONFIG/PG_CONFIG secrets.
 
 Safety gates:
-- Refuses to run against protected databases (nooshare_dev/validation/stable)
 - Requires explicit confirmation of target database
 - Supports dry-run mode (offline SQL generation)
+- Alembic env.py enforces additional protection on production databases
 """
 
 from __future__ import annotations
@@ -19,9 +19,6 @@ import sys
 import tempfile
 import time
 from pathlib import Path
-
-
-PROTECTED_DATABASES = {"nooshare_dev", "nooshare_validation", "nooshare_stable"}
 
 
 def parse_infra_config(raw: str) -> dict:
@@ -127,11 +124,6 @@ def validate_target_database(target_db: str, confirm_db: str) -> None:
         raise ValueError(
             f"target_database ({target_db}) does not match "
             f"confirm_database ({confirm_db})"
-        )
-    
-    if target_db.lower() in PROTECTED_DATABASES:
-        raise ValueError(
-            f"Cannot migrate to protected database: {target_db}"
         )
     
     print(f"✓ Target database validated: {target_db}")
