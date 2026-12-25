@@ -25,19 +25,26 @@ def test_schema_migration_workflow_has_safe_defaults_and_explicit_live_gate():
     assert dispatch["apply_live_ddl"]["default"] == "false"
     job = workflow["jobs"]["migrate"]
     assert "github.event.issue.user.login == 'Tinnery'" in job["if"]
+    service = job["services"]["postgres"]
+    assert service["image"] == "postgres:18"
+    assert service["env"]["POSTGRES_DB"] == "nooshare"
+    assert service["env"]["POSTGRES_USER"] == "postgres"
     steps = job["steps"]
-    dry_run = next(step for step in steps if step.get("name") == "Run schema migration (offline Dry-run)")
+    dry_run = next(step for step in steps if step.get("name") == "Run schema migration (disposable PostgreSQL rehearsal)")
     live = next(step for step in steps if step.get("name") == "Run schema migration (live DDL)")
     assert "secrets.PROPOSAL" not in str(dry_run.get("env", {}))
     assert "secrets.TUNNEL_CONFIG" not in str(dry_run.get("env", {}))
     assert "secrets.PG_CONFIG" not in str(dry_run.get("env", {}))
     assert dry_run["env"]["DRY_RUN"] == "true"
     assert dry_run["env"]["APPLY_LIVE_DDL"] == "false"
+    assert "127.0.0.1:5432/nooshare" in dry_run["env"]["DRY_RUN_DATABASE_URL"]
+    assert "secrets." not in dry_run["env"]["DRY_RUN_DATABASE_URL"]
     assert "secrets.PROPOSAL" in live["env"]["PROPOSAL"]
     assert "secrets.TUNNEL_CONFIG" in live["env"]["TUNNEL_CONFIG"]
     assert "secrets.PG_CONFIG" in live["env"]["PG_CONFIG"]
     assert live["env"]["DRY_RUN"] == "false"
     assert live["env"]["APPLY_LIVE_DDL"] == "true"
+    assert "127.0.0.1:5432" not in str(live.get("env", {}))
 
 
 def test_nooshare_ci_uploads_only_encrypted_private_diagnostic_artifact():
