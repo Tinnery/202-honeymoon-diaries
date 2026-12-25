@@ -231,6 +231,15 @@ def start_stunnel(config: dict[str, Any], work_dir: Path) -> subprocess.Popen:
     raise RuntimeError("stunnel did not start listener on 127.0.0.1:15432")
 
 
+def validate_live_target_privileges(identity: dict[str, Any]) -> None:
+    if not identity.get("can_create"):
+        raise RuntimeError("connected role lacks database CREATE privilege required by migrations")
+    if not identity.get("can_create_public"):
+        raise RuntimeError(
+            "connected role lacks CREATE privilege on public schema required by the Alembic ledger"
+        )
+
+
 def live_target_preflight(database_url: str, target_db: str, expected_user: str) -> dict[str, Any]:
     from sqlalchemy import create_engine, text
 
@@ -242,14 +251,14 @@ def live_target_preflight(database_url: str, target_db: str, expected_user: str)
                        current_user AS connected_user,
                        current_setting('server_version') AS server_version,
                        pg_database_size(current_database()) AS database_size_bytes,
-                       has_database_privilege(current_user, current_database(), 'CREATE') AS can_create
+                       has_database_privilege(current_user, current_database(), 'CREATE') AS can_create,
+                       has_schema_privilege(current_user, 'public', 'CREATE') AS can_create_public
             """)).mappings().one()
             if identity["database_name"] != target_db:
                 raise RuntimeError("connected PostgreSQL database differs from requested target")
             if identity["connected_user"] != expected_user:
                 raise RuntimeError("connected PostgreSQL role differs from PG_CONFIG.pg_user")
-            if not identity["can_create"]:
-                raise RuntimeError("connected role lacks database CREATE privilege required by migrations")
+            validate_live_target_privileges(identity)
             schemas = set(connection.execute(text("""
                 SELECT nspname FROM pg_namespace
                 WHERE nspname NOT IN ('pg_catalog', 'information_schema')
@@ -274,6 +283,8 @@ def live_target_preflight(database_url: str, target_db: str, expected_user: str)
                 "connected_user": identity["connected_user"],
                 "server_version": identity["server_version"],
                 "database_size_bytes": int(identity["database_size_bytes"]),
+                "database_create_privilege": bool(identity["can_create"]),
+                "public_schema_create_privilege": bool(identity["can_create_public"]),
                 "schemas_before": sorted(schemas),
                 "relation_count_before": int(relation_count),
             }
