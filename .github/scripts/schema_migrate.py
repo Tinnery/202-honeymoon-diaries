@@ -321,14 +321,14 @@ def run_alembic_migration(database_url: str, target_db: str, monorepo_dir: Path)
 
 def dump_disposable_schema(target_db: str) -> str:
     containers = subprocess.run(
-        ["docker", "ps", "--format", "{{.ID}}\\t{{.Image}}"],
+        ["docker", "ps", "--format", "{{.ID}}|{{.Image}}"],
         capture_output=True, text=True, check=True, timeout=30,
     )
     postgres_containers = [
-        line.split("\\t", 1)[0]
+        line.split("|", 1)[0]
         for line in containers.stdout.splitlines()
-        if len(line.split("\\t", 1)) == 2
-        and line.split("\\t", 1)[1] == "postgres:18"
+        if len(line.split("|", 1)) == 2
+        and line.split("|", 1)[1] == "postgres:18"
     ]
     if len(postgres_containers) != 1:
         raise RuntimeError("expected exactly one PostgreSQL 18 disposable service container")
