@@ -240,6 +240,7 @@ def run_full_profile_modules(root, env, step, skipped):
     """Run Indicators, Strategy and Backtest on the monorepo's local packages."""
     unit_env = unit_test_env(env)
     indicators = root / "modules/indicators"
+
     if step(
         "Indicators dependency lock",
         ["uv", "sync", "--frozen", "--extra", "dev"],
@@ -257,42 +258,46 @@ def run_full_profile_modules(root, env, step, skipped):
 
     go = indicators / "compute/indicators"
     step("Indicators Go build", ["go", "build", "./..."], go, run_env=unit_env)
-    step("Indicators Go unit tests", ["go", "test", "./...", "-count=1", "-v"], go, run_env=unit_env)
+    step(
+        "Indicators Go unit tests",
+        ["go", "test", "./...", "-count=1", "-v"],
+        go,
+        run_env=unit_env,
+    )
     step(
         "Indicators PostgreSQL Producer integration",
-        ["go", "test", "./...", "-run", "TestZscoreProducerAgainstDisposablePostgres",
-         "-count=1", "-v"],
+        [
+            "go", "test", "./...", "-run",
+            "TestZscoreProducerAgainstDisposablePostgres", "-count=1", "-v",
+        ],
         go,
         run_env=env,
     )
 
-    # Install local distributions in dependency order. In particular,
-    # nooshare-db resolves its Indicators dependency locally, and Strategy
-    # resolves nooshare-backtest from the already installed local Backtest.
-    base_install_ok = True
-    for name, argument in (
+    # Install local distributions in dependency order. This prevents pip
+    # from resolving the private/local Backtest package from an external index.
+    install_steps = (
         ("Install local Indicators distribution", "./modules/indicators"),
         ("Install local nooshare_db distribution", "./modules/nooshare_db"),
         ("Install local Backtest distribution", "./modules/backtest[dev]"),
-    ):
-        if not step(name, [sys.executable, "-m", "pip", "install", "--quiet", "-e", argument], root,
-                    run_env=unit_env):
-            base_install_ok = False
-            break
-    strategy_install_ok = False
-    if base_install_ok:
-        strategy_install_ok = step(
-            "Install local Strategy distribution",
-            [sys.executable, "-m", "pip", "install", "--quiet", "-e", "./modules/strategy[dev]"],
+        ("Install local Strategy distribution", "./modules/strategy[dev]"),
+    )
+    installed = True
+    for name, argument in install_steps:
+        if not step(
+            name,
+            [sys.executable, "-m", "pip", "install", "--quiet", "-e", argument],
             root,
             run_env=unit_env,
-        )
-    install_ok = base_install_ok and strategy_install_ok
-    if not install_ok:
+        ):
+            installed = False
+            break
+    if not installed:
         for name in (
-            "Warehouse disposable PostgreSQL migration",
+            "Strategy dependency lock",
             "Strategy unit and contract tests",
-            "Backtest unit tests",
+            "Backtest unit and contract tests",
+            "Warehouse disposable PostgreSQL migration",
             "Backtest PostgreSQL integration",
             "Backtest integration no-skip assertion",
             "Strategy-to-Backtest PostgreSQL integration",
@@ -300,14 +305,6 @@ def run_full_profile_modules(root, env, step, skipped):
         ):
             skipped(name, "local Python distribution installation failed")
         return
-
-    db = root / "modules/nooshare_db"
-    migration_ok = step(
-        "Warehouse disposable PostgreSQL migration",
-        ["uv", "run", "python", "-m", "alembic", "upgrade", "head"],
-        db,
-        run_env=warehouse_migration_env(env),
-    )
 
     strategy = root / "modules/strategy"
     if step(
@@ -318,7 +315,10 @@ def run_full_profile_modules(root, env, step, skipped):
     ):
         step(
             "Strategy unit and contract tests",
-            ["uv", "run", "--frozen", "pytest", "tests/", "-v", "--ignore=tests/integration"],
+            [
+                "uv", "run", "--frozen", "pytest", "tests/", "-v",
+                "--ignore=tests/integration",
+            ],
             strategy,
             run_env=unit_env,
         )
@@ -332,19 +332,37 @@ def run_full_profile_modules(root, env, step, skipped):
         backtest,
         run_env=unit_env,
     )
-    if migration_ok:
-        backtest_db_ok = step(
+
+    db = root / "modules/nooshare_db"
+    migration_ok = step(
+        "Warehouse disposable PostgreSQL migration",
+        ["uv", "run", "python", "-m", "alembic", "upgrade", "head"],
+        db,
+        run_env=warehouse_migration_env(env),
+    )
+    if not migration_ok:
+        for name in (
+            "Backtest PostgreSQL integration",
+            "Backtest integration no-skip assertion",
+            "Strategy-to-Backtest PostgreSQL integration",
+            "Strategy integration no-skip assertion",
+        ):
+            skipped(name, "Warehouse disposable migration failed")
+        return
+
+    backtest_db_ok = step(
         "Backtest PostgreSQL integration",
         [
             sys.executable, "-m", "pytest", "tests/integration",
             "--ignore=tests/integration/test_cross_repo_integration.py",
             "-v", "--junitxml=integration.xml",
         ],
-            backtest,
-        )
-        if backtest_db_ok:
-            step(
-                "Backtest integration no-skip assertion",
+        backtest,
+        run_env=env,
+    )
+    if backtest_db_ok:
+        step(
+            "Backtest integration no-skip assertion",
             [
                 sys.executable, "-c",
                 "import sys,xml.etree.ElementTree as E; "
@@ -355,43 +373,41 @@ def run_full_profile_modules(root, env, step, skipped):
                 "print(f'tests={n} skipped={k} failures={f}'); "
                 "sys.exit(1 if n==0 or k or f else 0)",
             ],
-                backtest,
-            )
-        else:
-            skipped("Backtest integration no-skip assertion", "pytest command failed")
-        strategy_db_ok = step(
-            "Strategy-to-Backtest PostgreSQL integration",
+            backtest,
+            run_env=env,
+        )
+    else:
+        skipped("Backtest integration no-skip assertion", "pytest command failed")
+
+    strategy_db_ok = step(
+        "Strategy-to-Backtest PostgreSQL integration",
+        [
+            sys.executable, "-m", "pytest",
+            "tests/integration",
+            "tests/infrastructure/test_universe_dataset_persistence.py",
+            "-v", "--junitxml=integration.xml",
+        ],
+        strategy,
+        run_env=env,
+    )
+    if strategy_db_ok:
+        step(
+            "Strategy integration no-skip assertion",
             [
-                sys.executable, "-m", "pytest",
-                "tests/integration",
-                "tests/infrastructure/test_universe_dataset_persistence.py",
-                "-v", "--junitxml=integration.xml",
+                sys.executable, "-c",
+                "import sys,xml.etree.ElementTree as E; "
+                "r=E.parse('integration.xml').getroot(); "
+                "s=r if r.tag=='testsuite' else r.find('testsuite'); "
+                "n=int(s.get('tests',0)); k=int(s.get('skipped',0)); "
+                "f=int(s.get('failures',0))+int(s.get('errors',0)); "
+                "print(f'tests={n} skipped={k} failures={f}'); "
+                "sys.exit(1 if n==0 or k or f else 0)",
             ],
             strategy,
             run_env=env,
         )
-        if strategy_db_ok:
-            step(
-                "Strategy integration no-skip assertion",
-            [
-                sys.executable, "-c",
-                "import sys,xml.etree.ElementTree as E; "
-                "r=E.parse('integration.xml').getroot(); "
-                "s=r if r.tag=='testsuite' else r.find('testsuite'); "
-                "n=int(s.get('tests',0)); k=int(s.get('skipped',0)); "
-                "f=int(s.get('failures',0))+int(s.get('errors',0)); "
-                "print(f'tests={n} skipped={k} failures={f}'); "
-                "sys.exit(1 if n==0 or k or f else 0)",
-            ],
-                strategy,
-            )
-        else:
-            skipped("Strategy integration no-skip assertion", "pytest command failed")
     else:
-        skipped("Backtest PostgreSQL integration", "Warehouse disposable migration failed")
-        skipped("Backtest integration no-skip assertion", "Warehouse disposable migration failed")
-        skipped("Strategy-to-Backtest PostgreSQL integration", "Warehouse disposable migration failed")
-        skipped("Strategy integration no-skip assertion", "Warehouse disposable migration failed")
+        skipped("Strategy integration no-skip assertion", "pytest command failed")
 
 
 def run_profile(profile, commit):
