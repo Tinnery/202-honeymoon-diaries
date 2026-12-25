@@ -211,7 +211,7 @@ def prepare_full_profile_databases() -> None:
                 )
 
 
-def run_full_profile_modules(root, env, step):
+def run_full_profile_modules(root, env, step, skipped):
     """Run Indicators, Strategy and Backtest on the monorepo's local packages."""
     indicators = root / "modules/indicators"
     if step(
@@ -240,17 +240,23 @@ def run_full_profile_modules(root, env, step):
     # Install local distributions in dependency order. In particular,
     # nooshare-db resolves its Indicators dependency locally, and Strategy
     # resolves nooshare-backtest from the already installed local Backtest.
-    install_ok = step(
-        "Install local Indicators, DB, Backtest and Strategy distributions",
-        [
-            sys.executable, "-m", "pip", "install", "--quiet",
-            "-e", "./modules/indicators",
-            "-e", "./modules/nooshare_db",
-            "-e", "./modules/backtest[dev]",
-            "-e", "./modules/strategy[dev]",
-        ],
-        root,
-    )
+    base_install_ok = True
+    for name, argument in (
+        ("Install local Indicators distribution", "./modules/indicators"),
+        ("Install local nooshare_db distribution", "./modules/nooshare_db"),
+        ("Install local Backtest distribution", "./modules/backtest[dev]"),
+    ):
+        if not step(name, [sys.executable, "-m", "pip", "install", "--quiet", "-e", argument], root):
+            base_install_ok = False
+            break
+    strategy_install_ok = False
+    if base_install_ok:
+        strategy_install_ok = step(
+            "Install local Strategy distribution",
+            [sys.executable, "-m", "pip", "install", "--quiet", "-e", "./modules/strategy[dev]"],
+            root,
+        )
+    install_ok = base_install_ok and strategy_install_ok
     if not install_ok:
         for name in (
             "Warehouse disposable PostgreSQL migration",
@@ -413,19 +419,36 @@ def run_profile(profile, commit):
             skipped("nooshare_db build", "dependency installation failed")
 
     if profile == "full":
-        if step(
-            "Provision full-profile disposable databases",
-            [sys.executable, "-c",
-             "from nooshare_monorepo_ci import prepare_full_profile_databases; "
-             "prepare_full_profile_databases()"],
-            root,
-        ):
-            run_full_profile_modules(root, env, step)
-        else:
+        provision_started = time.monotonic()
+        try:
+            prepare_full_profile_databases()
+            rows.append({
+                "name": "Provision full-profile disposable databases",
+                "status": "passed", "exit_code": 0,
+                "seconds": round(time.monotonic() - provision_started, 2),
+                "passed": 0, "skipped": 0, "failed": 0,
+            })
+            print("\\n=== Provision full-profile disposable databases: passed ===")
+            run_full_profile_modules(root, env, step, skipped)
+        except Exception as exc:  # noqa: BLE001 - surfaced as a failed test stage
+            rows.append({
+                "name": "Provision full-profile disposable databases",
+                "status": "failed", "exit_code": 1,
+                "seconds": round(time.monotonic() - provision_started, 2),
+                "passed": 0, "skipped": 0, "failed": 1,
+            })
+            private_failures.append({
+                "name": "Provision full-profile disposable databases",
+                "command": ["psycopg", "CREATE DATABASE indicators_ci/backtest_ci"],
+                "exit_code": 1, "stdout": "", "stderr": repr(exc),
+            })
             for name in (
                 "Indicators Python tests", "Indicators Go build",
                 "Indicators Go unit tests", "Indicators PostgreSQL Producer integration",
-                "Install local Indicators, DB, Backtest and Strategy distributions",
+                "Install local Indicators distribution",
+                "Install local nooshare_db distribution",
+                "Install local Backtest distribution",
+                "Install local Strategy distribution",
                 "Warehouse disposable PostgreSQL migration",
                 "Strategy unit and contract tests", "Backtest unit and contract tests",
                 "Backtest PostgreSQL integration", "Backtest integration no-skip assertion",
