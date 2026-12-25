@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import os
 import re
@@ -303,6 +304,12 @@ def run_alembic_migration(database_url: str, target_db: str, monorepo_dir: Path)
     env["NOOSHARE_DB_URL"] = database_url
     env["NOOSHARE_DB_CONFIRM_DATABASE"] = target_db
     env["NOOSHARE_DB_APPLY"] = "1"
+    for secret_name in (
+        "PROPOSAL", "TUNNEL_CONFIG", "PG_CONFIG",
+        "MATRIX_REPO_READ_TOKEN", "DB_READER_REQUEST_PRIVATE_KEY",
+        "DIAGNOSTICS_PUBLIC_KEY_B64",
+    ):
+        env.pop(secret_name, None)
     alembic_dir = monorepo_dir / "modules" / "nooshare_db"
     command = [sys.executable, "-m", "alembic", "upgrade", "head"]
     result = subprocess.run(
@@ -482,7 +489,7 @@ def main() -> None:
                 if dry_run:
                     schema_dump = dump_disposable_schema(target_db)
                     result["schema_dump_sql"] = schema_dump
-                    result["schema_dump_sha256"] = __import__("hashlib").sha256(
+                    result["schema_dump_sha256"] = hashlib.sha256(
                         schema_dump.encode("utf-8")
                     ).hexdigest()
                 result["success"] = True
