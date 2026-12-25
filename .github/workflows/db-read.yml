@@ -63,6 +63,7 @@ jobs:
       - name: Execute encrypted read-only query
         env:
           PROPOSAL: ${{ secrets.PROPOSAL }}
+          PG_CONFIG: ${{ secrets.PG_CONFIG }}
           DB_READER_REQUEST_PRIVATE_KEY: ${{ secrets.DB_READER_REQUEST_PRIVATE_KEY }}
         run: python .github/scripts/db_reader.py
       - name: Upload encrypted result or sanitized failure diagnostics

@@ -117,6 +117,7 @@ jobs:
       - name: Probe Pro PostgreSQL
         env:
           PROPOSAL: ${{ secrets.PROPOSAL }}
+          PG_CONFIG: ${{ secrets.PG_CONFIG }}
         run: |
           pip install --quiet 'psycopg[binary]>=3.2'
           python .github/scripts/pro_infrastructure_probe.py
@@ -196,6 +197,7 @@ jobs:
       - name: Get exactly one object from ju-data
         env:
           PROPOSAL: ${{ secrets.PROPOSAL }}
+          PG_CONFIG: ${{ secrets.PG_CONFIG }}
           RUSTFS_OBJECT_KEY: ${{ steps.rustfs-request.outputs.object_key }}
           RUSTFS_ARTIFACT_PUBLIC_KEY_B64: ${{ steps.rustfs-request.outputs.recipient_public_key_b64 }}
           RUNNER_TEMP: ${{ runner.temp }}

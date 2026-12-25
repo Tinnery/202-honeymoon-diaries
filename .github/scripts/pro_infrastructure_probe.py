@@ -50,11 +50,27 @@ QUERY_LOCK_TIMEOUT = "5s"
 # ---------------------------------------------------------------------------
 
 def parse_infra_config(raw: str) -> dict:
-    """Parse PROPOSAL JSON secret."""
+    """Parse PROPOSAL JSON secret with PG_CONFIG override support.
+    
+    If PG_CONFIG environment variable is set, it takes precedence for
+    pg_user, pg_db, and pg_password fields.
+    """
     try:
         config = json.loads(raw)
     except json.JSONDecodeError as e:
         raise ValueError(f"Invalid JSON in PROPOSAL: {e}")
+    
+    # PG_CONFIG override: check for separate PG configuration
+    pg_config_raw = os.environ.get("PG_CONFIG", "")
+    if pg_config_raw:
+        try:
+            pg_config = json.loads(pg_config_raw)
+            # Override PG-related fields if present in PG_CONFIG
+            for key in ("pg_user", "pg_db", "pg_password"):
+                if key in pg_config:
+                    config[key] = pg_config[key]
+        except json.JSONDecodeError as e:
+            raise ValueError(f"Invalid JSON in PG_CONFIG: {e}")
 
     required = [
         "stunnel_host", "stunnel_psk",
