@@ -185,6 +185,10 @@ def unit_test_env(test_environment):
     for key in (
         "ZSCORE_TEST_DATABASE_URL", "DATABASE_URL", "BACKTEST_REQUIRE_DB",
         "STRATEGY_REQUIRE_DB", "PGHOST", "PGPORT", "PGUSER", "PGPASSWORD",
+        "WAREHOUSE_TEST_PG_HOST", "WAREHOUSE_TEST_PG_PORT",
+        "WAREHOUSE_TEST_PG_USER", "WAREHOUSE_TEST_PG_PASSWORD",
+        "INGEST_TEST_DATABASE_URL", "INGEST_LISTING_TEST_ADMIN_DATABASE_URL",
+        "INGEST_REQUIRE_DB_TESTS",
     ):
         env.pop(key, None)
     return env
@@ -246,13 +250,14 @@ def run_full_profile_modules(root, env, step, skipped):
             "Indicators Python tests",
             ["uv", "run", "--frozen", "pytest", "-q"],
             indicators,
+            run_env=unit_env,
         )
     else:
         skipped("Indicators Python tests", "dependency installation failed")
 
     go = indicators / "compute/indicators"
     step("Indicators Go build", ["go", "build", "./..."], go, run_env=unit_env)
-    step("Indicators Go unit tests", ["go", "test", "./...", "-count=1"], go, run_env=unit_env)
+    step("Indicators Go unit tests", ["go", "test", "./...", "-count=1", "-v"], go, run_env=unit_env)
     step(
         "Indicators PostgreSQL Producer integration",
         ["go", "test", "./...", "-run", "TestZscoreProducerAgainstDisposablePostgres",
