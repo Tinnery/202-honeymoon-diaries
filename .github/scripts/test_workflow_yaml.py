@@ -30,6 +30,10 @@ def test_schema_migration_workflow_has_safe_defaults_and_explicit_live_gate():
     assert service["env"]["POSTGRES_DB"] == "nooshare"
     assert service["env"]["POSTGRES_USER"] == "postgres"
     steps = job["steps"]
+    validate = next(step for step in steps if step.get("name") == "Validate owner-issued request without database credentials")
+    assert "PG_CONFIG" not in str(validate.get("env", {}))
+    assert "PROPOSAL" not in str(validate.get("env", {}))
+    assert "TUNNEL_CONFIG" not in str(validate.get("env", {}))
     dry_run = next(step for step in steps if step.get("name") == "Run schema migration (disposable PostgreSQL rehearsal)")
     live = next(step for step in steps if step.get("name") == "Run schema migration (live DDL)")
     assert "secrets.PROPOSAL" not in str(dry_run.get("env", {}))
