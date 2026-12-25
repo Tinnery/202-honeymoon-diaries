@@ -11,17 +11,7 @@ SCHEMA = "nooshare.schema-migrate.request.v1"
 ALLOWED_DATABASE = "nooshare"
 
 
-def parse_dict(raw: str, name: str) -> dict[str, Any]:
-    try:
-        value = json.loads(raw or "")
-    except json.JSONDecodeError as exc:
-        raise ValueError(f"{name} must be a JSON object") from exc
-    if not isinstance(value, dict):
-        raise ValueError(f"{name} must be a JSON object")
-    return value
-
-
-def validate_request(data: dict[str, Any], configured_database: str) -> dict[str, Any]:
+def validate_request(data: dict[str, Any]) -> dict[str, Any]:
     expected = {
         "schema_version", "operation", "target_database",
         "confirm_database", "source_commit", "diagnostics_public_key_b64",
@@ -41,8 +31,6 @@ def validate_request(data: dict[str, Any], configured_database: str) -> dict[str
         raise ValueError("target_database is not in the explicit trial-database allowlist")
     if data["confirm_database"] != data["target_database"]:
         raise ValueError("target_database does not match confirm_database")
-    if data["target_database"] != configured_database:
-        raise ValueError("target_database does not match PG_CONFIG.pg_db")
     validate_public_key_b64(data["diagnostics_public_key_b64"])
     return data
 
@@ -79,11 +67,7 @@ def parse_dispatch_request() -> dict[str, Any]:
 def main() -> None:
     issue_body = os.environ.get("ISSUE_BODY", "")
     request = parse_issue_body(issue_body) if issue_body else parse_dispatch_request()
-    pg_config = parse_dict(os.environ.get("PG_CONFIG", ""), "PG_CONFIG")
-    configured_database = pg_config.get("pg_db")
-    if not isinstance(configured_database, str) or not configured_database:
-        raise ValueError("PG_CONFIG.pg_db is required")
-    validated = validate_request(request, configured_database)
+    validated = validate_request(request)
 
     output = os.environ.get("GITHUB_OUTPUT")
     if output:
@@ -93,7 +77,6 @@ def main() -> None:
                 "source_commit", "diagnostics_public_key_b64",
             ):
                 handle.write(f"{key}={validated[key]}\n")
-            handle.write(f"configured_database={configured_database}\n")
     print(json.dumps({
         "operation": validated["operation"],
         "target_database": validated["target_database"],
