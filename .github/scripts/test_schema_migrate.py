@@ -170,3 +170,27 @@ def test_private_source_checkout_requires_full_sha(monkeypatch):
     monkeypatch.setenv("MATRIX_REPO_READ_TOKEN", "test-token")
     with pytest.raises(ValueError):
         migration.checkout_source("not-a-full-sha")
+
+
+@pytest.mark.parametrize(
+    ("identity", "message"),
+    [
+        (
+            {"can_create": False, "can_create_public": True},
+            "database CREATE",
+        ),
+        (
+            {"can_create": True, "can_create_public": False},
+            "public schema",
+        ),
+    ],
+)
+def test_live_preflight_rejects_missing_create_privileges(identity, message):
+    with pytest.raises(RuntimeError, match=message):
+        migration.validate_live_target_privileges(identity)
+
+
+def test_live_preflight_accepts_both_required_create_privileges():
+    migration.validate_live_target_privileges(
+        {"can_create": True, "can_create_public": True}
+    )
