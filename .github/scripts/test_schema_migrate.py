@@ -119,6 +119,12 @@ def test_alembic_rehearsal_uses_project_python_and_explicit_target(monkeypatch, 
         captured["env"] = kwargs["env"]
         return subprocess.CompletedProcess(command, 0, "migration completed", "")
 
+    for key in (
+        "PROPOSAL", "TUNNEL_CONFIG", "PG_CONFIG",
+        "MATRIX_REPO_READ_TOKEN", "DB_READER_REQUEST_PRIVATE_KEY",
+        "DIAGNOSTICS_PUBLIC_KEY_B64",
+    ):
+        monkeypatch.setenv(key, "private-value")
     monkeypatch.setattr(migration.subprocess, "run", fake_run)
     url = "postgresql+psycopg://postgres:postgres@127.0.0.1:5432/nooshare"
     result = migration.run_alembic_migration(url, "nooshare", tmp_path)
@@ -129,6 +135,10 @@ def test_alembic_rehearsal_uses_project_python_and_explicit_target(monkeypatch, 
     assert captured["env"]["NOOSHARE_DB_URL"] == url
     assert captured["env"]["NOOSHARE_DB_CONFIRM_DATABASE"] == "nooshare"
     assert captured["env"]["NOOSHARE_DB_APPLY"] == "1"
+    assert not any(key in captured["env"] for key in (
+        "PROPOSAL", "TUNNEL_CONFIG", "PG_CONFIG", "MATRIX_REPO_READ_TOKEN",
+        "DB_READER_REQUEST_PRIVATE_KEY", "DIAGNOSTICS_PUBLIC_KEY_B64",
+    ))
     assert result["success"] is True
 
 
