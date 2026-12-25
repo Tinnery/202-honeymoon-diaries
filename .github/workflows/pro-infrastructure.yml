@@ -96,9 +96,20 @@ jobs:
         run: |
           python -m pytest .github/scripts/test_probe.py .github/scripts/test_db_reader.py .github/scripts/test_rustfs_object_get.py -v
 
-  # Database probe: only run on manual trigger from protected branch
+  # Database probe: manual dispatch or an authenticated owner-issued inventory request.
+  # The probe performs metadata-only PostgreSQL reads and uploads a short-lived evidence snapshot.
   probe:
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.probe_target == 'postgres'
+    if: >-
+      (
+        github.event_name == 'workflow_dispatch' &&
+        github.ref == 'refs/heads/main' &&
+        inputs.probe_target == 'postgres'
+      ) || (
+        github.event_name == 'issues' &&
+        github.event.action == 'opened' &&
+        github.event.issue.user.login == 'Tinnery' &&
+        startsWith(github.event.issue.title, '[pg-inventory]')
+      )
     runs-on: ubuntu-latest
     timeout-minutes: 15
     environment: dev-infrastructure
