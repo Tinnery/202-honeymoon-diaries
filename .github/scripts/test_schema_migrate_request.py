@@ -31,23 +31,23 @@ VALID = {
 
 
 def test_request_requires_exact_allowlisted_target_and_pg_binding():
-    assert request.validate_request(VALID, "nooshare") == VALID
+    assert request.validate_request(VALID) == VALID
     with pytest.raises(ValueError):
         request.validate_request(dict(VALID, target_database="nooshare_dev",
-                                      confirm_database="nooshare_dev"), "nooshare_dev")
+                                      confirm_database="nooshare_dev"))
     with pytest.raises(ValueError):
-        request.validate_request(VALID, "nooshare_dev")
+        request.validate_request(VALID)
     with pytest.raises(ValueError):
-        request.validate_request(dict(VALID, confirm_database="wrong"), "nooshare")
+        request.validate_request(dict(VALID, confirm_database="wrong"))
 
 
 def test_request_rejects_bad_sha_operation_and_extra_command():
     with pytest.raises(ValueError):
-        request.validate_request(dict(VALID, source_commit="short"), "nooshare")
+        request.validate_request(dict(VALID, source_commit="short"))
     with pytest.raises(ValueError):
-        request.validate_request(dict(VALID, operation="shell"), "nooshare")
+        request.validate_request(dict(VALID, operation="shell"))
     with pytest.raises(ValueError):
-        request.validate_request(dict(VALID, command="id"), "nooshare")
+        request.validate_request(dict(VALID, command="id"))
 
 
 def test_request_requires_one_json_fence():
@@ -60,4 +60,4 @@ def test_request_requires_one_json_fence():
 
 def test_request_requires_valid_recipient_public_key():
     with pytest.raises(ValueError):
-        request.validate_request(dict(VALID, diagnostics_public_key_b64="bad"), "nooshare")
+        request.validate_request(dict(VALID, diagnostics_public_key_b64="bad"))
