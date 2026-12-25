@@ -17,6 +17,7 @@ REPOSITORY = "Tinnery/nooshare"
 REQUEST_SCHEMA = "nooshare.schema-migrate.request.v1"
 REMOTE = "https://github.com/Tinnery/nooshare.git"
 ALLOWED_DATABASES = {"nooshare"}
+ALLOWED_DDL_SCHEMAS = {"public", "market", "strategy_lab", "backtest", "tong", "ju"}
 
 
 def parse_json_env(name: str) -> dict[str, Any]:
@@ -42,8 +43,8 @@ def parse_infra_config() -> dict[str, Any]:
         for key in allowed_keys:
             if key in override:
                 config[key] = override[key]
-    if not config.get("pg_db"):
-        raise ValueError("PG_CONFIG must define pg_db")
+    if not isinstance(config.get("pg_db"), str) or not config["pg_db"]:
+        raise ValueError("PG_CONFIG must define a non-empty pg_db")
     return config
 
 
@@ -65,7 +66,7 @@ def validate_request(data: dict[str, Any]) -> dict[str, Any]:
         raise ValueError("migration request keys do not match the fixed schema")
     if data["schema_version"] != REQUEST_SCHEMA:
         raise ValueError("unsupported schema_version")
-    if data["operation"] not in {"dry_run", "apply"}:
+    if not isinstance(data["operation"], str) or data["operation"] not in {"dry_run", "apply"}:
         raise ValueError("operation must be dry_run or apply")
     if not isinstance(data["source_commit"], str) or not re.fullmatch(r"[0-9a-f]{40}", data["source_commit"]):
         raise ValueError("source_commit must be a full lowercase 40-character SHA")
@@ -195,10 +196,12 @@ def build_database_url(config: dict[str, Any], target_db: str) -> str:
 
 def start_stunnel(config: dict[str, Any], work_dir: Path) -> subprocess.Popen:
     required = ("stunnel_host", "stunnel_psk")
-    if any(not config.get(key) for key in required):
+    if any(not isinstance(config.get(key), str) or not config[key] for key in required):
         raise ValueError("TUNNEL_CONFIG must define stunnel_host and stunnel_psk")
+    if not re.fullmatch(r"[A-Za-z0-9.-]+", config["stunnel_host"]):
+        raise ValueError("stunnel_host must be a DNS name or IPv4 address")
     psk_file = work_dir / "psk.txt"
-    psk_file.write_text(str(config["stunnel_psk"]) + "\n")
+    psk_file.write_text(config["stunnel_psk"] + "\n")
     psk_file.chmod(0o600)
     conf_file = work_dir / "stunnel.conf"
     conf_file.write_text(
@@ -246,6 +249,13 @@ def live_target_preflight(database_url: str, target_db: str, expected_user: str)
                 raise RuntimeError("connected PostgreSQL role differs from PG_CONFIG.pg_user")
             if not identity["can_create"]:
                 raise RuntimeError("connected role lacks database CREATE privilege required by migrations")
+            schemas = set(connection.execute(text("""
+                SELECT nspname FROM pg_namespace
+                WHERE nspname NOT IN ('pg_catalog', 'information_schema')
+                  AND nspname NOT LIKE 'pg_toast%'
+            """)).scalars().all())
+            if schemas != {"public"}:
+                raise RuntimeError(f"target database has unexpected pre-existing schemas: {sorted(schemas)}")
             relation_count = connection.execute(text("""
                 SELECT count(*)
                 FROM pg_class AS c
@@ -263,6 +273,7 @@ def live_target_preflight(database_url: str, target_db: str, expected_user: str)
                 "connected_user": identity["connected_user"],
                 "server_version": identity["server_version"],
                 "database_size_bytes": int(identity["database_size_bytes"]),
+                "schemas_before": sorted(schemas),
                 "relation_count_before": int(relation_count),
             }
     finally:
@@ -304,26 +315,37 @@ def verify_live_migration(database_url: str, monorepo_dir: Path) -> dict[str, An
     engine = create_engine(database_url, pool_pre_ping=True)
     try:
         with engine.connect() as connection:
-            relation_count = connection.execute(text("""
-                SELECT count(*)
+            schemas = set(connection.execute(text("""
+                SELECT nspname FROM pg_namespace
+                WHERE nspname NOT IN ('pg_catalog', 'information_schema')
+                  AND nspname NOT LIKE 'pg_toast%'
+            """)).scalars().all())
+            unexpected_schemas = schemas - ALLOWED_DDL_SCHEMAS
+            if unexpected_schemas:
+                raise RuntimeError(f"migration created schemas outside Warehouse DDL authority: {sorted(unexpected_schemas)}")
+            relation_counts = dict(connection.execute(text("""
+                SELECT n.nspname, count(*)
                 FROM pg_class AS c
                 JOIN pg_namespace AS n ON n.oid = c.relnamespace
                 WHERE n.nspname NOT IN ('pg_catalog', 'information_schema')
                   AND n.nspname NOT LIKE 'pg_toast%'
                   AND c.relkind IN ('r', 'p', 'v', 'm', 'f', 'S')
-            """)).scalar_one()
+                GROUP BY n.nspname
+            """)).all())
             versions = set(connection.execute(text(
                 "SELECT version_num FROM public.warehouse_alembic_version"
             )).scalars().all())
             if not heads or versions != heads:
                 raise RuntimeError("persisted Alembic ledger does not match the source revision heads")
-            if relation_count <= 0:
+            if not relation_counts:
                 raise RuntimeError("migration reported success but no relations were created")
             return {
-                "relation_count_after": int(relation_count),
+                "schema_names": sorted(schemas),
+                "relation_counts_by_schema": relation_counts,
                 "alembic_heads": sorted(heads),
                 "persisted_versions": sorted(versions),
                 "ledger_matches_heads": True,
+                "all_schemas_within_warehouse_ddl_authority": True,
             }
     finally:
         engine.dispose()
@@ -367,8 +389,10 @@ def main() -> None:
     target_db = os.environ.get("TARGET_DATABASE", "")
     confirm_db = os.environ.get("CONFIRM_DATABASE", "")
     validate_target_database(target_db, confirm_db, str(config["pg_db"]))
-    if not config.get("pg_user") or not config.get("pg_password"):
-        raise SystemExit("PG_CONFIG must define pg_user and pg_password")
+    if not isinstance(config.get("pg_user"), str) or not config["pg_user"]:
+        raise SystemExit("PG_CONFIG must define pg_user")
+    if not isinstance(config.get("pg_password"), str) or not config["pg_password"]:
+        raise SystemExit("PG_CONFIG must define pg_password")
     source_manifest_path = Path(os.environ.get("RUNNER_TEMP", "/tmp")) / "nooshare-schema-migrate" / "source-manifest.json"
     if not source_manifest_path.is_file():
         raise SystemExit("fixed-SHA source manifest is missing")
@@ -392,7 +416,7 @@ def main() -> None:
                 stunnel_process = start_stunnel(config, Path(tmpdir))
                 database_url = build_database_url(config, target_db)
                 result["preflight"] = live_target_preflight(
-                    database_url, target_db, str(config["pg_user"])
+                    database_url, target_db, config["pg_user"]
                 )
             migration = run_alembic_migration(config, target_db, monorepo_dir, dry_run)
             result["migration"] = migration
