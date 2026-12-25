@@ -1,276 +1,464 @@
-#!/usr/bin/env python3
-"""Schema Migration Executor for NooShare Monorepo.
-
-Executes Alembic migrations through stunnel tunnel to PRO PostgreSQL.
-Reads configuration from PROPOSAL/TUNNEL_CONFIG/PG_CONFIG secrets.
-
-Safety gates:
-- Requires explicit confirmation of target database
-- Supports dry-run mode (offline SQL generation)
-- Alembic env.py enforces additional protection on production databases
-"""
-
 from __future__ import annotations
 
+import base64
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
 import time
 from pathlib import Path
+from typing import Any
+
+from private_artifact import encrypt_json_artifact, validate_public_key_b64
+
+REPOSITORY = "Tinnery/nooshare"
+REQUEST_SCHEMA = "nooshare.schema-migrate.request.v1"
+REMOTE = "https://github.com/Tinnery/nooshare.git"
+ALLOWED_DATABASES = {"nooshare"}
+ALLOWED_DDL_SCHEMAS = {"public", "market", "strategy_lab", "backtest", "tong", "ju"}
 
 
-def parse_infra_config(raw: str) -> dict:
-    """Parse PROPOSAL JSON secret with independent config override support.
-    
-    Supports two independent JSON secrets that override PROPOSAL fields:
-    - TUNNEL_CONFIG: stunnel_host, stunnel_psk (tunnel configuration)
-    - PG_CONFIG: pg_user, pg_db, pg_password (PostgreSQL credentials)
-    
-    Priority: TUNNEL_CONFIG/PG_CONFIG > PROPOSAL (higher priority overrides)
-    """
+def parse_json_env(name: str) -> dict[str, Any]:
+    raw = os.environ.get(name, "")
+    if not raw:
+        return {}
     try:
-        config = json.loads(raw)
-    except json.JSONDecodeError as e:
-        raise ValueError(f"Invalid JSON in PROPOSAL: {e}")
-    
-    # TUNNEL_CONFIG override
-    tunnel_config_raw = os.environ.get("TUNNEL_CONFIG", "")
-    if tunnel_config_raw:
-        try:
-            tunnel_config = json.loads(tunnel_config_raw)
-            for key in ("stunnel_host", "stunnel_psk"):
-                if key in tunnel_config:
-                    config[key] = tunnel_config[key]
-        except json.JSONDecodeError as e:
-            raise ValueError(f"Invalid JSON in TUNNEL_CONFIG: {e}")
-    
-    # PG_CONFIG override
-    pg_config_raw = os.environ.get("PG_CONFIG", "")
-    if pg_config_raw:
-        try:
-            pg_config = json.loads(pg_config_raw)
-            for key in ("pg_user", "pg_db", "pg_password"):
-                if key in pg_config:
-                    config[key] = pg_config[key]
-        except json.JSONDecodeError as e:
-            raise ValueError(f"Invalid JSON in PG_CONFIG: {e}")
+        value = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"{name} must contain a JSON object") from exc
+    if not isinstance(value, dict):
+        raise ValueError(f"{name} must contain a JSON object")
+    return value
 
-    required = [
-        "stunnel_host", "stunnel_psk",
-        "pg_db", "pg_user", "pg_password",
-    ]
-    missing = [k for k in required if k not in config or not config[k]]
-    if missing:
-        raise ValueError(f"Missing required fields: {missing}")
 
+def parse_infra_config() -> dict[str, Any]:
+    config = parse_json_env("PROPOSAL")
+    for secret_name, allowed_keys in (
+        ("TUNNEL_CONFIG", ("stunnel_host", "stunnel_psk")),
+        ("PG_CONFIG", ("pg_user", "pg_db", "pg_password")),
+    ):
+        override = parse_json_env(secret_name)
+        for key in allowed_keys:
+            if key in override:
+                config[key] = override[key]
+    if not isinstance(config.get("pg_db"), str) or not config["pg_db"]:
+        raise ValueError("PG_CONFIG must define a non-empty pg_db")
     return config
 
 
-def start_stunnel(config: dict, work_dir: Path) -> subprocess.Popen:
-    """Start stunnel client for PostgreSQL connection."""
+def validate_target_database(target_db: str, confirm_db: str, configured_db: str) -> None:
+    if target_db not in ALLOWED_DATABASES:
+        raise ValueError("target database is not in this workflow's explicit allowlist")
+    if target_db != confirm_db:
+        raise ValueError("target_database does not match confirm_database")
+    if target_db != configured_db:
+        raise ValueError("target_database does not match PG_CONFIG.pg_db")
+
+
+def validate_request(data: dict[str, Any]) -> dict[str, Any]:
+    expected = {
+        "schema_version", "operation", "target_database",
+        "confirm_database", "source_commit", "diagnostics_public_key_b64",
+    }
+    if not isinstance(data, dict) or set(data) != expected:
+        raise ValueError("migration request keys do not match the fixed schema")
+    if data["schema_version"] != REQUEST_SCHEMA:
+        raise ValueError("unsupported schema_version")
+    if not isinstance(data["operation"], str) or data["operation"] not in {"dry_run", "apply"}:
+        raise ValueError("operation must be dry_run or apply")
+    if not isinstance(data["source_commit"], str) or not re.fullmatch(r"[0-9a-f]{40}", data["source_commit"]):
+        raise ValueError("source_commit must be a full lowercase 40-character SHA")
+    for key in ("target_database", "confirm_database"):
+        if not isinstance(data[key], str) or not data[key]:
+            raise ValueError(f"{key} is required")
+    validate_public_key_b64(data["diagnostics_public_key_b64"])
+    return data
+
+
+def parse_issue_body(body: str) -> dict[str, Any]:
+    fence = chr(96) * 3
+    blocks = re.findall(re.escape(fence) + r"json\s*(.*?)" + re.escape(fence), body or "", re.S | re.I)
+    if len(blocks) != 1:
+        raise ValueError("Issue body must contain exactly one fenced JSON request")
+    try:
+        data = json.loads(blocks[0])
+    except json.JSONDecodeError as exc:
+        raise ValueError("Issue request JSON is invalid") from exc
+    return validate_request(data)
+
+
+def parse_dispatch_request() -> dict[str, Any]:
+    dry_run = os.environ.get("DISPATCH_DRY_RUN", "true").lower() == "true"
+    apply_live = os.environ.get("DISPATCH_APPLY_LIVE_DDL", "false").lower() == "true"
+    if dry_run == apply_live:
+        raise ValueError("manual dispatch must select exactly one of dry_run or apply_live_ddl")
+    operation = "dry_run" if dry_run else "apply"
+    return validate_request({
+        "schema_version": REQUEST_SCHEMA,
+        "operation": operation,
+        "target_database": os.environ.get("DISPATCH_TARGET_DATABASE", ""),
+        "confirm_database": os.environ.get("DISPATCH_CONFIRM_DATABASE", ""),
+        "source_commit": os.environ.get("DISPATCH_SOURCE_COMMIT", ""),
+        "diagnostics_public_key_b64": os.environ.get("DISPATCH_DIAGNOSTICS_PUBLIC_KEY_B64", ""),
+    })
+
+
+def git(args: list[str], env=None, text=True):
+    return subprocess.run(
+        ["git", *args], env=env, check=True, capture_output=True,
+        text=text, timeout=180,
+    )
+
+
+def checkout_source(commit: str) -> dict[str, str | int]:
+    if not re.fullmatch(r"[0-9a-f]{40}", commit or ""):
+        raise ValueError("checkout requires a full immutable source SHA")
+    token = os.environ.pop("MATRIX_REPO_READ_TOKEN", "")
+    if not token:
+        raise RuntimeError("MATRIX_REPO_READ_TOKEN is unavailable")
+    base = Path(os.environ.get("RUNNER_TEMP", "/tmp")) / "nooshare-schema-migrate"
+    root = base / "nooshare"
+    base.mkdir(parents=True, exist_ok=False)
+    try:
+        git(["init", "--quiet", str(root)])
+        git(["-C", str(root), "remote", "add", "origin", REMOTE])
+        child_env = os.environ.copy()
+        auth = base64.b64encode(("x-access-token:" + token).encode()).decode("ascii")
+        child_env.update({
+            "GIT_CONFIG_COUNT": "1",
+            "GIT_CONFIG_KEY_0": "http.https://github.com/.extraheader",
+            "GIT_CONFIG_VALUE_0": "AUTHORIZATION: basic " + auth,
+        })
+        try:
+            git(["-C", str(root), "fetch", "--depth=1", "--no-tags", "origin", commit], env=child_env)
+        except subprocess.CalledProcessError as exc:
+            raise RuntimeError(f"private source fetch failed (git exit {exc.returncode})") from None
+        finally:
+            child_env.clear()
+            auth = ""
+            token = ""
+        git(["-C", str(root), "checkout", "--quiet", "--detach", "FETCH_HEAD"])
+        actual = git(["-C", str(root), "rev-parse", "HEAD"]).stdout.strip()
+        if actual != commit:
+            raise RuntimeError("fetched source SHA differs from requested SHA")
+        tree = git(["-C", str(root), "rev-parse", "HEAD^{tree}"]).stdout.strip()
+        if git(["-C", str(root), "remote", "get-url", "origin"]).stdout.strip() != REMOTE:
+            raise RuntimeError("Git remote URL contains unexpected credentials or parameters")
+        index = git(["-C", str(root), "ls-files", "--stage", "-z"], text=False).stdout
+        files = git(["-C", str(root), "ls-files", "-z"], text=False).stdout
+        paths = [os.fsdecode(item) for item in files.split(b"\0") if item]
+        submodules = [
+            os.fsdecode(entry.split(b"\t", 1)[1])
+            for entry in index.split(b"\0")
+            if entry and entry.split(b"\t", 1)[0].split(b" ", 1)[0] == b"160000"
+        ]
+        if submodules:
+            raise RuntimeError(f"unmaterialized submodules: {submodules}")
+        lfs = []
+        for name in paths:
+            candidate = root / name
+            if candidate.is_file():
+                with candidate.open("rb") as stream:
+                    if stream.read(128).startswith(b"version https://git-lfs.github.com/spec/v1"):
+                        lfs.append(name)
+        if lfs:
+            raise RuntimeError(f"unresolved LFS pointers: {lfs}")
+        manifest = {
+            "repository": REPOSITORY, "commit": actual, "tree": tree,
+            "tracked_file_count": len(paths), "submodules": 0, "lfs_pointers": 0,
+        }
+        (base / "source-manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+        output = os.environ.get("GITHUB_OUTPUT")
+        if output:
+            with open(output, "a", encoding="utf-8") as handle:
+                handle.write(f"commit={actual}\ntree={tree}\n")
+        print(json.dumps(manifest, indent=2))
+        return manifest
+    finally:
+        os.environ.pop("MATRIX_REPO_READ_TOKEN", None)
+
+
+def build_database_url(config: dict[str, Any], target_db: str) -> str:
+    from sqlalchemy.engine import URL
+
+    url = URL.create(
+        "postgresql+psycopg",
+        username=str(config["pg_user"]),
+        password=str(config["pg_password"]),
+        host="127.0.0.1",
+        port=15432,
+        database=target_db,
+    )
+    return url.render_as_string(hide_password=False)
+
+
+def start_stunnel(config: dict[str, Any], work_dir: Path) -> subprocess.Popen:
+    required = ("stunnel_host", "stunnel_psk")
+    if any(not isinstance(config.get(key), str) or not config[key] for key in required):
+        raise ValueError("TUNNEL_CONFIG must define stunnel_host and stunnel_psk")
+    if not re.fullmatch(r"[A-Za-z0-9.-]+", config["stunnel_host"]):
+        raise ValueError("stunnel_host must be a DNS name or IPv4 address")
     psk_file = work_dir / "psk.txt"
     psk_file.write_text(config["stunnel_psk"] + "\n")
     psk_file.chmod(0o600)
-
     conf_file = work_dir / "stunnel.conf"
-    conf_file.write_text(f"""\
-foreground = yes
-pid =
-debug = 0
-sslVersionMin = TLSv1.2
-
-[pg]
-client = yes
-accept = 127.0.0.1:15432
-connect = {config["stunnel_host"]}:27002
-sni = pg.noos.com
-ciphers = PSK
-PSKsecrets = {psk_file}
-""")
+    conf_file.write_text(
+        "foreground = yes\npid =\ndebug = 0\nsslVersionMin = TLSv1.2\n\n"
+        "[pg]\nclient = yes\naccept = 127.0.0.1:15432\n"
+        f"connect = {config['stunnel_host']}:27002\n"
+        "sni = pg.noos.com\nciphers = PSK\n"
+        f"PSKsecrets = {psk_file}\n"
+    )
     conf_file.chmod(0o600)
-
-    proc = subprocess.Popen(
+    process = subprocess.Popen(
         ["stunnel4", str(conf_file)],
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
     )
-
     for _ in range(30):
         time.sleep(0.5)
-        try:
-            result = subprocess.run(
-                ["ss", "-ltn"],
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            if "127.0.0.1:15432" in result.stdout:
-                return proc
-        except Exception:
-            pass
-
-    proc.terminate()
+        if process.poll() is not None:
+            raise RuntimeError("stunnel exited before establishing the listener")
+        result = subprocess.run(
+            ["ss", "-ltn"], capture_output=True, text=True, check=False
+        )
+        if "127.0.0.1:15432" in result.stdout:
+            return process
+    process.terminate()
     raise RuntimeError("stunnel did not start listener on 127.0.0.1:15432")
 
 
-def validate_target_database(target_db: str, confirm_db: str) -> None:
-    """Validate target database against safety rules."""
-    if not target_db:
-        raise ValueError("target_database is required")
-    
-    if target_db != confirm_db:
-        raise ValueError(
-            f"target_database ({target_db}) does not match "
-            f"confirm_database ({confirm_db})"
-        )
-    
-    print(f"✓ Target database validated: {target_db}")
+def live_target_preflight(database_url: str, target_db: str, expected_user: str) -> dict[str, Any]:
+    from sqlalchemy import create_engine, text
+
+    engine = create_engine(database_url, pool_pre_ping=True)
+    try:
+        with engine.connect() as connection:
+            identity = connection.execute(text("""
+                SELECT current_database() AS database_name,
+                       current_user AS connected_user,
+                       current_setting('server_version') AS server_version,
+                       pg_database_size(current_database()) AS database_size_bytes,
+                       has_database_privilege(current_user, current_database(), 'CREATE') AS can_create
+            """)).mappings().one()
+            if identity["database_name"] != target_db:
+                raise RuntimeError("connected PostgreSQL database differs from requested target")
+            if identity["connected_user"] != expected_user:
+                raise RuntimeError("connected PostgreSQL role differs from PG_CONFIG.pg_user")
+            if not identity["can_create"]:
+                raise RuntimeError("connected role lacks database CREATE privilege required by migrations")
+            schemas = set(connection.execute(text("""
+                SELECT nspname FROM pg_namespace
+                WHERE nspname NOT IN ('pg_catalog', 'information_schema')
+                  AND nspname NOT LIKE 'pg_toast%'
+            """)).scalars().all())
+            if schemas != {"public"}:
+                raise RuntimeError(f"target database has unexpected pre-existing schemas: {sorted(schemas)}")
+            relation_count = connection.execute(text("""
+                SELECT count(*)
+                FROM pg_class AS c
+                JOIN pg_namespace AS n ON n.oid = c.relnamespace
+                WHERE n.nspname NOT IN ('pg_catalog', 'information_schema')
+                  AND n.nspname NOT LIKE 'pg_toast%'
+                  AND c.relkind IN ('r', 'p', 'v', 'm', 'f', 'S')
+            """)).scalar_one()
+            if relation_count != 0:
+                raise RuntimeError(
+                    f"target database is not empty: {relation_count} non-system relations found"
+                )
+            return {
+                "database_name": identity["database_name"],
+                "connected_user": identity["connected_user"],
+                "server_version": identity["server_version"],
+                "database_size_bytes": int(identity["database_size_bytes"]),
+                "schemas_before": sorted(schemas),
+                "relation_count_before": int(relation_count),
+            }
+    finally:
+        engine.dispose()
 
 
-def run_alembic_migration(
-    config: dict,
-    target_db: str,
-    monorepo_dir: Path,
-    dry_run: bool = False,
-) -> dict:
-    """Execute Alembic migration through stunnel tunnel.
-    
-    Returns:
-        dict with keys: success, stdout, stderr, target_db, dry_run
-    """
-    # Build database URL (through stunnel tunnel)
-    db_url = (
-        f"postgresql://{config['pg_user']}:{config['pg_password']}"
-        f"@127.0.0.1:15432/{target_db}"
-    )
-    
-    # Set environment variables for Alembic
+def run_alembic_migration(config: dict[str, Any], target_db: str, monorepo_dir: Path, dry_run: bool) -> dict[str, Any]:
+    db_url = build_database_url(config, target_db)
     env = os.environ.copy()
     env["NOOSHARE_DB_URL"] = db_url
     env["NOOSHARE_DB_CONFIRM_DATABASE"] = target_db
-    
+    env.pop("NOOSHARE_DB_APPLY", None)
     alembic_dir = monorepo_dir / "modules" / "nooshare_db"
-    
-    if dry_run:
-        print("=== DRY RUN MODE ===")
-        print(f"Target database: {target_db}")
-        print("Generating SQL without applying...\n")
-        
-        # Run alembic upgrade --sql head in offline mode (generates SQL)
-        # --sql flag must come BEFORE the revision to trigger offline mode
-        result = subprocess.run(
-            ["alembic", "upgrade", "--sql", "head"],
-            cwd=str(alembic_dir),
-            env=env,
-            capture_output=True,
-            text=True,
-        )
-    else:
-        print("=== LIVE MIGRATION MODE ===")
-        print(f"Target database: {target_db}")
-        print("Applying migrations...\n")
-        
-        # Set apply flag for live migration
+    command = [sys.executable, "-m", "alembic", "upgrade", "--sql", "head"] if dry_run else [sys.executable, "-m", "alembic", "upgrade", "head"]
+    if not dry_run:
         env["NOOSHARE_DB_APPLY"] = "1"
-        
-        # Run alembic upgrade head
-        result = subprocess.run(
-            ["alembic", "upgrade", "head"],
-            cwd=str(alembic_dir),
-            env=env,
-            capture_output=True,
-            text=True,
-        )
-    
+    result = subprocess.run(
+        command, cwd=str(alembic_dir), env=env,
+        capture_output=True, text=True, timeout=900,
+    )
     return {
         "success": result.returncode == 0,
-        "stdout": result.stdout,
-        "stderr": result.stderr,
-        "target_db": target_db,
+        "exit_code": result.returncode,
+        "stdout": result.stdout or "",
+        "stderr": result.stderr or "",
+        "target_database": target_db,
         "dry_run": dry_run,
+        "command": command,
     }
 
 
+def verify_live_migration(database_url: str, monorepo_dir: Path) -> dict[str, Any]:
+    from alembic.config import Config
+    from alembic.script import ScriptDirectory
+    from sqlalchemy import create_engine, text
+
+    alembic_dir = monorepo_dir / "modules" / "nooshare_db"
+    heads = set(ScriptDirectory.from_config(Config(str(alembic_dir / "alembic.ini"))).get_heads())
+    engine = create_engine(database_url, pool_pre_ping=True)
+    try:
+        with engine.connect() as connection:
+            schemas = set(connection.execute(text("""
+                SELECT nspname FROM pg_namespace
+                WHERE nspname NOT IN ('pg_catalog', 'information_schema')
+                  AND nspname NOT LIKE 'pg_toast%'
+            """)).scalars().all())
+            unexpected_schemas = schemas - ALLOWED_DDL_SCHEMAS
+            if unexpected_schemas:
+                raise RuntimeError(f"migration created schemas outside Warehouse DDL authority: {sorted(unexpected_schemas)}")
+            relation_counts = dict(connection.execute(text("""
+                SELECT n.nspname, count(*)
+                FROM pg_class AS c
+                JOIN pg_namespace AS n ON n.oid = c.relnamespace
+                WHERE n.nspname NOT IN ('pg_catalog', 'information_schema')
+                  AND n.nspname NOT LIKE 'pg_toast%'
+                  AND c.relkind IN ('r', 'p', 'v', 'm', 'f', 'S')
+                GROUP BY n.nspname
+            """)).all())
+            versions = set(connection.execute(text(
+                "SELECT version_num FROM public.warehouse_alembic_version"
+            )).scalars().all())
+            if not heads or versions != heads:
+                raise RuntimeError("persisted Alembic ledger does not match the source revision heads")
+            if not relation_counts:
+                raise RuntimeError("migration reported success but no relations were created")
+            return {
+                "schema_names": sorted(schemas),
+                "relation_counts_by_schema": relation_counts,
+                "alembic_heads": sorted(heads),
+                "persisted_versions": sorted(versions),
+                "ledger_matches_heads": True,
+                "all_schemas_within_warehouse_ddl_authority": True,
+            }
+    finally:
+        engine.dispose()
+
+
 def main() -> None:
-    """Main entry point for schema migration."""
-    # Parse workflow inputs
+    mode = sys.argv[1] if len(sys.argv) > 1 else "run"
+    if mode == "validate":
+        body = os.environ.get("ISSUE_BODY", "")
+        request = parse_issue_body(body) if body else parse_dispatch_request()
+        output = os.environ.get("GITHUB_OUTPUT")
+        if output:
+            with open(output, "a", encoding="utf-8") as handle:
+                for key in ("operation", "target_database", "confirm_database", "source_commit", "diagnostics_public_key_b64"):
+                    handle.write(f"{key}={request[key]}\n")
+        print(json.dumps({
+            "operation": request["operation"],
+            "target_database": request["target_database"],
+            "source_commit": request["source_commit"],
+            "diagnostic_public_key_present": True,
+        }, indent=2))
+        return
+    if mode == "checkout":
+        checkout_source(os.environ.get("SOURCE_COMMIT", ""))
+        return
+    if mode != "run":
+        raise SystemExit("Usage: schema_migrate.py <validate|checkout|run>")
+
+    operation = os.environ.get("OPERATION", "")
+    dry_run = os.environ.get("DRY_RUN", "true").lower() == "true"
+    apply_live = os.environ.get("APPLY_LIVE_DDL", "false").lower() == "true"
+    if operation == "dry_run" and (not dry_run or apply_live):
+        raise SystemExit("dry_run operation requires DRY_RUN=true and APPLY_LIVE_DDL=false")
+    if operation == "apply" and (dry_run or not apply_live):
+        raise SystemExit("apply operation requires DRY_RUN=false and APPLY_LIVE_DDL=true")
+    if operation not in {"dry_run", "apply"}:
+        raise SystemExit("operation must be dry_run or apply")
+
+    private_key = os.environ.get("DIAGNOSTICS_PUBLIC_KEY_B64", "")
+    config = parse_infra_config()
     target_db = os.environ.get("TARGET_DATABASE", "")
     confirm_db = os.environ.get("CONFIRM_DATABASE", "")
-    dry_run = os.environ.get("DRY_RUN", "false").lower() == "true"
-    monorepo_dir = Path(os.environ.get("MONOREPO_DIR", "nooshare-monorepo"))
-    
-    # Load configuration
-    raw_config = os.environ.get("PROPOSAL", "")
-    if not raw_config:
-        print("ERROR: PROPOSAL environment variable not set")
-        sys.exit(2)
-    
-    try:
-        config = parse_infra_config(raw_config)
-    except ValueError as e:
-        print(f"ERROR: {e}")
-        sys.exit(2)
-    
-    # Mask sensitive values
-    for key in ["stunnel_psk", "pg_password"]:
-        print(f"::add-mask::{config[key]}")
-    
-    # Validate target database
-    try:
-        validate_target_database(target_db, confirm_db)
-    except ValueError as e:
-        print(f"ERROR: {e}")
-        sys.exit(2)
-    
-    # Start stunnel and run migration
+    validate_target_database(target_db, confirm_db, str(config["pg_db"]))
+    if not isinstance(config.get("pg_user"), str) or not config["pg_user"]:
+        raise SystemExit("PG_CONFIG must define pg_user")
+    if not isinstance(config.get("pg_password"), str) or not config["pg_password"]:
+        raise SystemExit("PG_CONFIG must define pg_password")
+    source_manifest_path = Path(os.environ.get("RUNNER_TEMP", "/tmp")) / "nooshare-schema-migrate" / "source-manifest.json"
+    if not source_manifest_path.is_file():
+        raise SystemExit("fixed-SHA source manifest is missing")
+    source_manifest = json.loads(source_manifest_path.read_text())
+    if source_manifest.get("commit") != os.environ.get("SOURCE_COMMIT"):
+        raise SystemExit("source manifest commit differs from requested SHA")
+
+    monorepo_dir = Path(os.environ.get(
+        "MONOREPO_DIR", "/tmp/nooshare-schema-migrate/nooshare"
+    ))
+    result: dict[str, Any] = {
+        "schema_version": "nooshare.schema-migrate.result.v1",
+        "operation": operation,
+        "source": source_manifest,
+        "target_database": target_db,
+    }
+    stunnel_process = None
     with tempfile.TemporaryDirectory(prefix="schema-migrate-") as tmpdir:
-        work_dir = Path(tmpdir)
-        stunnel_proc = None
-        
         try:
-            print("Starting stunnel tunnel...")
-            stunnel_proc = start_stunnel(config, work_dir)
-            print("✓ stunnel tunnel established on 127.0.0.1:15432")
-            
-            print("\nRunning Alembic migration...")
-            result = run_alembic_migration(
-                config, target_db, monorepo_dir, dry_run
-            )
-            
-            # Print output
-            print(result["stdout"])
-            if result["stderr"]:
-                print(result["stderr"], file=sys.stderr)
-            
-            # Save output to file for artifact
-            output_dir = Path(os.environ.get("RUNNER_TEMP", tempfile.gettempdir())) / "migration-output"
-            output_dir.mkdir(parents=True, exist_ok=True)
-            
-            output_file = output_dir / "migration-result.json"
-            output_file.write_text(json.dumps(result, indent=2, ensure_ascii=False))
-            
-            print(f"\nMigration result saved to {output_file}")
-            
-            if not result["success"]:
-                print(f"\nERROR: Migration failed with exit code")
-                sys.exit(1)
-            
-            print("\n✓ Migration completed successfully")
-            
-        except Exception as e:
-            exception_class = type(e).__name__
-            print(f"ERROR: {exception_class}")
-            sys.exit(1)
-        
+            if not dry_run:
+                stunnel_process = start_stunnel(config, Path(tmpdir))
+                database_url = build_database_url(config, target_db)
+                result["preflight"] = live_target_preflight(
+                    database_url, target_db, config["pg_user"]
+                )
+            migration = run_alembic_migration(config, target_db, monorepo_dir, dry_run)
+            result["migration"] = migration
+            if not migration["success"]:
+                result["success"] = False
+            elif not dry_run:
+                result["postflight"] = verify_live_migration(
+                    build_database_url(config, target_db), monorepo_dir
+                )
+                result["success"] = True
+            else:
+                result["success"] = True
+        except Exception as exc:
+            result["success"] = False
+            result["failure"] = {
+                "exception_class": type(exc).__name__,
+                "message": str(exc),
+            }
         finally:
-            if stunnel_proc:
-                stunnel_proc.terminate()
+            if stunnel_process is not None:
+                stunnel_process.terminate()
                 try:
-                    stunnel_proc.wait(timeout=5)
+                    stunnel_process.wait(timeout=5)
                 except subprocess.TimeoutExpired:
-                    stunnel_proc.kill()
+                    stunnel_process.kill()
+
+    output = Path(os.environ.get("RUNNER_TEMP", "/tmp")) / "schema-migration" / "migration-result.enc.json"
+    try:
+        encrypted = encrypt_json_artifact(result, private_key, output)
+    except Exception as exc:
+        print(f"ERROR: encrypted migration evidence could not be written ({type(exc).__name__})")
+        raise SystemExit(1) from None
+    print(json.dumps({
+        "success": result["success"],
+        "operation": operation,
+        "target_database": target_db,
+        "source_commit": source_manifest["commit"],
+        "source_tree": source_manifest["tree"],
+        "encrypted_artifact_sha256": encrypted["sha256"],
+    }, indent=2))
+    if not result["success"]:
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":
