@@ -138,8 +138,8 @@ def test_disposable_schema_dump_uses_postgres_service_container(monkeypatch):
     def fake_run(command, **kwargs):
         calls.append(command)
         if command[:2] == ["docker", "ps"]:
-            return subprocess.CompletedProcess(command, 0, "abc123|postgres:18\\n", "")
-        return subprocess.CompletedProcess(command, 0, "CREATE SCHEMA market;\\n", "")
+            return subprocess.CompletedProcess(command, 0, "abc123|postgres:18\n", "")
+        return subprocess.CompletedProcess(command, 0, "CREATE SCHEMA market;\n", "")
 
     monkeypatch.setattr(migration.subprocess, "run", fake_run)
     dump = migration.dump_disposable_schema("nooshare")
