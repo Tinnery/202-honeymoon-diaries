@@ -30,13 +30,11 @@ VALID = {
 }
 
 
-def test_request_requires_exact_allowlisted_target_and_pg_binding():
+def test_request_requires_exact_allowlisted_target_and_confirmation():
     assert request.validate_request(VALID) == VALID
     with pytest.raises(ValueError):
         request.validate_request(dict(VALID, target_database="nooshare_dev",
                                       confirm_database="nooshare_dev"))
-    with pytest.raises(ValueError):
-        request.validate_request(VALID)
     with pytest.raises(ValueError):
         request.validate_request(dict(VALID, confirm_database="wrong"))
 
