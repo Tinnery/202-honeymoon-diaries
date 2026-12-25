@@ -4,109 +4,112 @@ on:
   workflow_dispatch:
     inputs:
       target_database:
-        description: "Target database name (must not be nooshare_dev/validation/stable)"
+        description: "Exact target database; this workflow currently allowlists nooshare only"
         required: true
         default: "nooshare"
         type: string
       confirm_database:
-        description: "Confirm target database name (must match exactly)"
+        description: "Must exactly match both the target and PG_CONFIG.pg_db"
+        required: true
+        type: string
+      source_commit:
+        description: "Full 40-character immutable Tinnery/nooshare commit SHA"
         required: true
         type: string
       dry_run:
-        description: "Dry run mode (generate SQL without applying)"
-        required: false
+        description: "Generate offline SQL only; defaults to safe mode"
+        required: true
+        default: true
+        type: boolean
+      apply_live_ddl:
+        description: "Separate explicit live-DDL gate; required together with dry_run=false"
+        required: true
         default: false
         type: boolean
+      diagnostics_public_key_b64:
+        description: "One-run RSA public key (base64 PEM) for encrypted migration evidence"
+        required: true
+        type: string
+  issues:
+    types: [opened]
 
 permissions:
   contents: read
 
 concurrency:
-  group: schema-migrate
+  group: schema-migrate-${{ github.event.issue.number || github.run_id }}
   cancel-in-progress: false
 
 jobs:
   migrate:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'issues' &&
+       github.event.action == 'opened' &&
+       github.event.issue.user.login == 'Tinnery' &&
+       startsWith(github.event.issue.title, '[schema-migrate]'))
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     environment: dev-infrastructure
-    
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      
+      - name: Install encrypted artifact dependency
+        run: python -m pip install --quiet cryptography
+      - name: Validate owner-issued immutable migration request
+        id: request
+        env:
+          ISSUE_BODY: ${{ github.event.issue.body }}
+          DISPATCH_TARGET_DATABASE: ${{ inputs.target_database }}
+          DISPATCH_CONFIRM_DATABASE: ${{ inputs.confirm_database }}
+          DISPATCH_SOURCE_COMMIT: ${{ inputs.source_commit }}
+          DISPATCH_DRY_RUN: ${{ inputs.dry_run }}
+          DISPATCH_APPLY_LIVE_DDL: ${{ inputs.apply_live_ddl }}
+          DISPATCH_DIAGNOSTICS_PUBLIC_KEY_B64: ${{ inputs.diagnostics_public_key_b64 }}
+        run: python .github/scripts/schema_migrate.py validate
+      - name: Fetch exact private NooShare commit
+        env:
+          MATRIX_REPO_READ_TOKEN: ${{ secrets.MATRIX_REPO_READ_TOKEN }}
+          SOURCE_COMMIT: ${{ steps.request.outputs.source_commit }}
+          RUNNER_TEMP: ${{ runner.temp }}
+        run: python .github/scripts/schema_migrate.py checkout
+      - name: Install NooShare DB package
+        run: |
+          pip install --quiet -e ./nooshare-schema-placeholder
+        if: false
+      - name: Install NooShare DB dependencies
+        run: |
+          pip install --quiet -e ${{ runner.temp }}/nooshare-schema-migrate/nooshare/modules/indicators
+          pip install --quiet -e ${{ runner.temp }}/nooshare-schema-migrate/nooshare/modules/nooshare_db
       - name: Install stunnel client
+        if: steps.request.outputs.operation == 'apply'
         run: |
           sudo apt-get -o Acquire::Retries=5 -o Acquire::ForceIPv4=true update -qq
           sudo apt-get -o Acquire::Retries=5 -o Acquire::ForceIPv4=true install -y -qq stunnel4
-      
-      - name: Fetch NooShare monorepo
-        env:
-          MATRIX_REPO_READ_TOKEN: ${{ secrets.MATRIX_REPO_READ_TOKEN }}
-        run: |
-          python - <<'PY'
-          import os
-          import subprocess
-          import sys
-          
-          token = os.environ.get("MATRIX_REPO_READ_TOKEN", "")
-          if not token:
-              print("ERROR: MATRIX_REPO_READ_TOKEN not set")
-              sys.exit(1)
-          
-          # Clone nooshare monorepo (shallow clone for speed)
-          repo_url = f"https://{token}@github.com/Tinnery/nooshare.git"
-          target_dir = "nooshare-monorepo"
-          
-          print(f"Cloning NooShare monorepo to {target_dir}...")
-          result = subprocess.run(
-              ["git", "clone", "--depth", "1", repo_url, target_dir],
-              capture_output=True,
-              text=True,
-          )
-          
-          if result.returncode != 0:
-              print(f"ERROR: Failed to clone repository")
-              print(result.stderr)
-              sys.exit(1)
-          
-          print("✓ NooShare monorepo cloned successfully")
-          PY
-      
-      - name: Install nooshare-db and dependencies
-        run: |
-          # Install indicators first (path dependency of nooshare-db)
-          pip install --quiet -e ./nooshare-monorepo/modules/indicators
-          
-          # Install nooshare-db (Alembic + SQLAlchemy + psycopg)
-          pip install --quiet -e ./nooshare-monorepo/modules/nooshare_db
-          
-          echo "✓ nooshare-db and dependencies installed successfully"
-          
-          # Verify alembic is available
-          alembic --version
-      
       - name: Run schema migration
         env:
           PROPOSAL: ${{ secrets.PROPOSAL }}
           TUNNEL_CONFIG: ${{ secrets.TUNNEL_CONFIG }}
           PG_CONFIG: ${{ secrets.PG_CONFIG }}
-          TARGET_DATABASE: ${{ inputs.target_database }}
-          CONFIRM_DATABASE: ${{ inputs.confirm_database }}
-          DRY_RUN: ${{ inputs.dry_run }}
-          MONOREPO_DIR: nooshare-monorepo
-        run: python .github/scripts/schema_migrate.py
-      
-      - name: Upload migration log
+          OPERATION: ${{ steps.request.outputs.operation }}
+          TARGET_DATABASE: ${{ steps.request.outputs.target_database }}
+          CONFIRM_DATABASE: ${{ steps.request.outputs.confirm_database }}
+          SOURCE_COMMIT: ${{ steps.request.outputs.source_commit }}
+          DRY_RUN: ${{ steps.request.outputs.operation == 'dry_run' }}
+          APPLY_LIVE_DDL: ${{ steps.request.outputs.operation == 'apply' }}
+          DIAGNOSTICS_PUBLIC_KEY_B64: ${{ steps.request.outputs.diagnostics_public_key_b64 }}
+          MONOREPO_DIR: ${{ runner.temp }}/nooshare-schema-migrate/nooshare
+          RUNNER_TEMP: ${{ runner.temp }}
+        run: python .github/scripts/schema_migrate.py run
+      - name: Upload encrypted migration evidence
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: schema-migration-log-${{ github.run_id }}
-          path: ${{ runner.temp }}/migration-output/*
-          if-no-files-found: warn
-          retention-days: 7
+          name: nooshare-schema-migration-${{ github.run_id }}
+          path: ${{ runner.temp }}/schema-migration/migration-result.enc.json
+          if-no-files-found: ignore
+          retention-days: 1
