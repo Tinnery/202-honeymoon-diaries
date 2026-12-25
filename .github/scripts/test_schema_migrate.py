@@ -194,3 +194,72 @@ def test_live_preflight_accepts_both_required_create_privileges():
     migration.validate_live_target_privileges(
         {"can_create": True, "can_create_public": True}
     )
+
+
+@pytest.mark.parametrize(
+    ("identity", "target", "user", "message"),
+    [
+        (
+            {"database_name": "other", "connected_user": "nooshare"},
+            "nooshare",
+            "nooshare",
+            "database differs",
+        ),
+        (
+            {"database_name": "nooshare", "connected_user": "postgres"},
+            "nooshare",
+            "nooshare",
+            "role differs",
+        ),
+    ],
+)
+def test_readonly_verification_rejects_wrong_database_identity(
+    identity, target, user, message
+):
+    with pytest.raises(RuntimeError, match=message):
+        migration.validate_live_database_identity(identity, target, user)
+
+
+def test_readonly_verification_accepts_exact_database_identity():
+    identity = {
+        "database_name": "nooshare",
+        "connected_user": "nooshare",
+        "server_version": "18.1",
+        "database_size_bytes": 1000,
+    }
+    assert migration.validate_live_database_identity(
+        identity, "nooshare", "nooshare"
+    ) == identity
+
+
+@pytest.mark.parametrize(
+    ("operation", "dry_run", "apply_live"),
+    [
+        ("dry_run", True, False),
+        ("apply", False, True),
+        ("verify", False, False),
+    ],
+)
+def test_operation_mode_accepts_explicit_gate_combinations(
+    operation, dry_run, apply_live
+):
+    migration.validate_operation_mode(operation, dry_run, apply_live)
+
+
+@pytest.mark.parametrize(
+    ("operation", "dry_run", "apply_live"),
+    [
+        ("dry_run", False, False),
+        ("dry_run", True, True),
+        ("apply", True, True),
+        ("apply", False, False),
+        ("verify", True, False),
+        ("verify", False, True),
+        ("unknown", False, False),
+    ],
+)
+def test_operation_mode_rejects_unsafe_combinations(
+    operation, dry_run, apply_live
+):
+    with pytest.raises(ValueError):
+        migration.validate_operation_mode(operation, dry_run, apply_live)
