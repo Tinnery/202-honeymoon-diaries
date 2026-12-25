@@ -463,6 +463,78 @@ def verify_live_migration(database_url: str, monorepo_dir: Path) -> dict[str, An
         engine.dispose()
 
 
+def verify_existing_database(
+    database_url: str,
+    target_db: str,
+    expected_user: str,
+    monorepo_dir: Path,
+) -> dict[str, Any]:
+    """Verify identity, schema inventory and Alembic ledger on one read-only connection."""
+    from alembic.config import Config
+    from alembic.script import ScriptDirectory
+    from sqlalchemy import create_engine, text
+
+    alembic_dir = monorepo_dir / "modules" / "nooshare_db"
+    heads = set(ScriptDirectory.from_config(Config(str(alembic_dir / "alembic.ini"))).get_heads())
+    engine = create_engine(database_url, pool_pre_ping=True)
+    try:
+        with engine.connect() as connection:
+            identity = connection.execute(text("""
+                SELECT current_database() AS database_name,
+                       current_user AS connected_user,
+                       current_setting('server_version') AS server_version,
+                       pg_database_size(current_database()) AS database_size_bytes
+            """)).mappings().one()
+            validate_live_database_identity(dict(identity), target_db, expected_user)
+            schemas = set(connection.execute(text("""
+                SELECT nspname FROM pg_namespace
+                WHERE nspname NOT IN ('pg_catalog', 'information_schema')
+                  AND nspname NOT LIKE 'pg_toast%'
+            """)).scalars().all())
+            unexpected_schemas = schemas - ALLOWED_DDL_SCHEMAS
+            if unexpected_schemas:
+                raise RuntimeError(f"database contains schemas outside Warehouse DDL authority: {sorted(unexpected_schemas)}")
+            required_schemas = {"public", "market", "strategy_lab", "backtest", "tong", "ju"}
+            missing_schemas = required_schemas - schemas
+            if missing_schemas:
+                raise RuntimeError(f"database is missing expected Warehouse schemas: {sorted(missing_schemas)}")
+            relation_counts = dict(connection.execute(text("""
+                SELECT n.nspname, count(*)
+                FROM pg_class AS c
+                JOIN pg_namespace AS n ON n.oid = c.relnamespace
+                WHERE n.nspname NOT IN ('pg_catalog', 'information_schema')
+                  AND n.nspname NOT LIKE 'pg_toast%'
+                  AND c.relkind IN ('r', 'p', 'v', 'm', 'f', 'S')
+                GROUP BY n.nspname
+            """)).all())
+            versions = set(connection.execute(text(
+                "SELECT version_num FROM public.warehouse_alembic_version"
+            )).scalars().all())
+            if not heads or versions != heads:
+                raise RuntimeError(
+                    f"persisted Alembic ledger {sorted(versions)} does not match "
+                    f"source revision heads {sorted(heads)}"
+                )
+            if not relation_counts:
+                raise RuntimeError("no relations exist in the verified database")
+            return {
+                "database_name": identity["database_name"],
+                "connected_user": identity["connected_user"],
+                "server_version": identity["server_version"],
+                "database_size_bytes": int(identity["database_size_bytes"]),
+                "schema_names": sorted(schemas),
+                "relation_counts_by_schema": relation_counts,
+                "alembic_heads": sorted(heads),
+                "persisted_versions": sorted(versions),
+                "ledger_matches_heads": True,
+                "all_schemas_within_warehouse_ddl_authority": True,
+                "read_only": True,
+                "connection_count": 1,
+            }
+    finally:
+        engine.dispose()
+
+
 def main() -> None:
     mode = sys.argv[1] if len(sys.argv) > 1 else "run"
     if mode == "validate":
@@ -536,11 +608,8 @@ def main() -> None:
                 result["execution_target"] = "authorized standalone Pro trial database"
 
             if operation == "verify":
-                result["identity"] = live_database_identity(
-                    database_url, target_db, config["pg_user"]
-                )
-                result["verification"] = verify_live_migration(
-                    database_url, monorepo_dir
+                result["verification"] = verify_existing_database(
+                    database_url, target_db, config["pg_user"], monorepo_dir
                 )
                 result["success"] = True
             else:
