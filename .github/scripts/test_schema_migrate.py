@@ -232,12 +232,34 @@ def test_readonly_verification_accepts_exact_database_identity():
     ) == identity
 
 
-def test_operation_mode_guards_keep_verify_read_only(monkeypatch):
-    # The pure identity/verification helper is SELECT-only. The run-mode
-    # guard is covered by the workflow test and no apply gate may be set.
-    import os
-    monkeypatch.setenv("OPERATION", "verify")
-    monkeypatch.setenv("DRY_RUN", "false")
-    monkeypatch.setenv("APPLY_LIVE_DDL", "false")
-    assert os.environ["OPERATION"] == "verify"
-    assert os.environ["APPLY_LIVE_DDL"] == "false"
+@pytest.mark.parametrize(
+    ("operation", "dry_run", "apply_live"),
+    [
+        ("dry_run", True, False),
+        ("apply", False, True),
+        ("verify", False, False),
+    ],
+)
+def test_operation_mode_accepts_explicit_gate_combinations(
+    operation, dry_run, apply_live
+):
+    migration.validate_operation_mode(operation, dry_run, apply_live)
+
+
+@pytest.mark.parametrize(
+    ("operation", "dry_run", "apply_live"),
+    [
+        ("dry_run", False, False),
+        ("dry_run", True, True),
+        ("apply", True, True),
+        ("apply", False, False),
+        ("verify", True, False),
+        ("verify", False, True),
+        ("unknown", False, False),
+    ],
+)
+def test_operation_mode_rejects_unsafe_combinations(
+    operation, dry_run, apply_live
+):
+    with pytest.raises(ValueError):
+        migration.validate_operation_mode(operation, dry_run, apply_live)
