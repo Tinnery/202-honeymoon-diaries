@@ -89,7 +89,7 @@ Issue 驱动的 Extended Matrix Dev 请求必须由仓库所有者发起，使�
 - \`schema-migrate.yml\` 只接受 Owner 手动 Workflow Dispatch 或 Owner 发起的 \`[schema-migrate]\` Issue；请求必须包含完整 40 位 NooShare SHA。数据库目标严格绑定 \`target_database == confirm_database == PG_CONFIG.pg_db\`，当前 allowlist 仅为 \`nooshare\`。
 - Schema Migration 默认离线 Dry-run，不启动 stunnel。Dry-run 只获得由 \`PG_CONFIG.pg_db\` 派生的目标库名称和虚拟 URL 凭据；不得接触 PostgreSQL 密码、PROPOSAL 或隧道 PSK。Live DDL 才能注入完整 DB / tunnel 配置，并必须同时明确选择 \`operation=apply\`、\`DRY_RUN=false\` 和 \`APPLY_LIVE_DDL=true\`。
 - Live DDL 执行前核验真实数据库名、用户、CREATE 权限与 schema inventory，并要求只有空的 \`public\` schema、0 个非系统 relations；执行后核验持久化 Alembic ledger 与当前源码 heads 一致，所有创建的 schema 必须仍处于 Warehouse 的 DDL 权限范围内。
-- Migration 结果（含离线 SQL）只能以单次接收方公钥加密后上传；禁止将 SQL、数据库密码或明文诊断写入公共日志或 Artifact。结果必须记录固定源码 Commit / Tree SHA。
+- Migration rehearsal 结果（含 disposable PostgreSQL schema-only SQL）只能以单次接收方公钥加密后上传；禁止将 SQL、数据库密码或明文诊断写入公共日志或 Artifact。结果必须记录固定源码 Commit / Tree SHA。
 - Warehouse migration ledger 只拥有 \`market\`、\`strategy_lab\`、\`backtest\`、\`tong\`、\`ju\` 的 DDL；本工作流不得扩展到 \`indicators\` 或其他未授权 Schema。真实 DB 初始化不是集成测试，必须走独立 Owner 授权的迁移工作流。
 - \`unit\` 记录数据库集成 skip；\`quant-db-integration\` 要求 disposable PostgreSQL 路径；\`full\` 增加 Go vet 和 DB package build。passed、skipped、failed、not_run 必须分列；私有测试失败详情经加密诊断通道读取。
 
