@@ -75,8 +75,8 @@ jobs:
       - uses: astral-sh/setup-uv@v6
         with:
           enable-cache: true
-      - name: Install encrypted diagnostics dependency
-        run: python -m pip install --quiet cryptography
+      - name: Install encrypted diagnostics and disposable PostgreSQL client dependencies
+        run: python -m pip install --quiet cryptography "psycopg[binary]>=3"
       - name: Validate owner-issued immutable request
         id: request
         env:

@@ -131,10 +131,16 @@ def test_env(profile):
         raise ValueError("unsupported profile")
     env = os.environ.copy()
     for key in (
-        "MATRIX_REPO_READ_TOKEN", "PROPOSAL", "DB_READER_REQUEST_PRIVATE_KEY",
+        "MATRIX_REPO_READ_TOKEN", "PROPOSAL", "TUNNEL_CONFIG", "PG_CONFIG",
+        "DB_READER_REQUEST_PRIVATE_KEY", "RUSTFS_ACCESS_KEY", "RUSTFS_SECRET_KEY",
+        "RUSTFS_ACCESS_KEY_ID", "RUSTFS_SECRET_ACCESS_KEY", "RUSTFS_ENDPOINT",
         "INGEST_TEST_DATABASE_URL", "INGEST_LISTING_TEST_ADMIN_DATABASE_URL",
         "INGEST_REQUIRE_DB_TESTS", "WAREHOUSE_TEST_PG_HOST", "WAREHOUSE_TEST_PG_PORT",
         "WAREHOUSE_TEST_PG_USER", "WAREHOUSE_TEST_PG_PASSWORD",
+        "ZSCORE_TEST_DATABASE_URL", "NOOSHARE_DB_URL", "NOOSHARE_DB_APPLY",
+        "NOOSHARE_DB_CONFIRM_DATABASE", "warehouse_pg_database",
+        "DATABASE_URL", "BACKTEST_REQUIRE_DB", "STRATEGY_REQUIRE_DB",
+        "PGHOST", "PGPORT", "PGUSER", "PGPASSWORD",
     ):
         env.pop(key, None)
     if profile in {"quant-db-integration", "full"}:
@@ -147,6 +153,44 @@ def test_env(profile):
             "WAREHOUSE_TEST_PG_USER": "postgres",
             "WAREHOUSE_TEST_PG_PASSWORD": "postgres",
         })
+    if profile == "full":
+        env.update({
+            "ZSCORE_TEST_DATABASE_URL": "postgresql://postgres:postgres@127.0.0.1:5432/indicators_ci",
+            "DATABASE_URL": "postgresql://postgres:postgres@127.0.0.1:5432/backtest_ci",
+            "BACKTEST_REQUIRE_DB": "1",
+            "STRATEGY_REQUIRE_DB": "1",
+            "PGHOST": "127.0.0.1",
+            "PGPORT": "5432",
+            "PGUSER": "postgres",
+            "PGPASSWORD": "postgres",
+        })
+    return env
+
+
+def warehouse_migration_env(test_environment):
+    """Add the explicit live-migration gate only to the disposable migration process."""
+    env = test_environment.copy()
+    env.update({
+        "NOOSHARE_DB_URL": "postgresql+psycopg://postgres:postgres@127.0.0.1:5432/backtest_ci",
+        "NOOSHARE_DB_APPLY": "1",
+        "NOOSHARE_DB_CONFIRM_DATABASE": "backtest_ci",
+        "warehouse_pg_database": "backtest_ci",
+    })
+    return env
+
+
+def unit_test_env(test_environment):
+    """Remove database endpoints and apply gates from pure unit-test processes."""
+    env = test_environment.copy()
+    for key in (
+        "ZSCORE_TEST_DATABASE_URL", "DATABASE_URL", "BACKTEST_REQUIRE_DB",
+        "STRATEGY_REQUIRE_DB", "PGHOST", "PGPORT", "PGUSER", "PGPASSWORD",
+        "WAREHOUSE_TEST_PG_HOST", "WAREHOUSE_TEST_PG_PORT",
+        "WAREHOUSE_TEST_PG_USER", "WAREHOUSE_TEST_PG_PASSWORD",
+        "INGEST_TEST_DATABASE_URL", "INGEST_LISTING_TEST_ADMIN_DATABASE_URL",
+        "INGEST_REQUIRE_DB_TESTS",
+    ):
+        env.pop(key, None)
     return env
 
 
@@ -176,6 +220,196 @@ def counts(command, output):
     return totals
 
 
+def prepare_full_profile_databases() -> None:
+    """Create only the two named databases on this job's disposable PostgreSQL service."""
+    import psycopg
+    from psycopg import sql
+
+    with psycopg.connect(PG_ADMIN_URL, autocommit=True) as connection:
+        for name in ("indicators_ci", "backtest_ci"):
+            exists = connection.execute(
+                "SELECT 1 FROM pg_database WHERE datname = %s", (name,)
+            ).fetchone()
+            if exists is None:
+                connection.execute(
+                    sql.SQL("CREATE DATABASE {}").format(sql.Identifier(name))
+                )
+
+
+def run_full_profile_modules(root, env, step, skipped):
+    """Run Indicators, Strategy and Backtest on the monorepo's local packages."""
+    unit_env = unit_test_env(env)
+    indicators = root / "modules/indicators"
+
+    if step(
+        "Indicators dependency lock",
+        ["uv", "sync", "--frozen", "--extra", "dev"],
+        indicators,
+        run_env=unit_env,
+    ):
+        step(
+            "Indicators Python tests",
+            ["uv", "run", "--frozen", "pytest", "-q"],
+            indicators,
+            run_env=unit_env,
+        )
+    else:
+        skipped("Indicators Python tests", "dependency installation failed")
+
+    go = indicators / "compute/indicators"
+    step("Indicators Go build", ["go", "build", "./..."], go, run_env=unit_env)
+    step(
+        "Indicators Go unit tests",
+        ["go", "test", "./...", "-count=1", "-v"],
+        go,
+        run_env=unit_env,
+    )
+    step(
+        "Indicators PostgreSQL Producer integration",
+        [
+            "go", "test", "./...", "-run",
+            "TestZscoreProducerAgainstDisposablePostgres", "-count=1", "-v",
+        ],
+        go,
+        run_env=env,
+    )
+
+    # Install local distributions in dependency order. This prevents pip
+    # from resolving the private/local Backtest package from an external index.
+    install_steps = (
+        ("Install local Indicators distribution", "./modules/indicators"),
+        ("Install local nooshare_db distribution", "./modules/nooshare_db"),
+        ("Install local Backtest distribution", "./modules/backtest[dev]"),
+        ("Install local Strategy distribution", "./modules/strategy[dev]"),
+    )
+    installed = True
+    for name, argument in install_steps:
+        if not step(
+            name,
+            [sys.executable, "-m", "pip", "install", "--quiet", "-e", argument],
+            root,
+            run_env=unit_env,
+        ):
+            installed = False
+            break
+    if not installed:
+        for name in (
+            "Strategy dependency lock",
+            "Strategy unit and contract tests",
+            "Backtest unit and contract tests",
+            "Warehouse disposable PostgreSQL migration",
+            "Backtest PostgreSQL integration",
+            "Backtest integration no-skip assertion",
+            "Strategy-to-Backtest PostgreSQL integration",
+            "Strategy integration no-skip assertion",
+        ):
+            skipped(name, "local Python distribution installation failed")
+        return
+
+    strategy = root / "modules/strategy"
+    if step(
+        "Strategy dependency lock",
+        ["uv", "sync", "--frozen", "--extra", "dev"],
+        strategy,
+        run_env=unit_env,
+    ):
+        step(
+            "Strategy unit and contract tests",
+            [
+                "uv", "run", "--frozen", "pytest", "tests/", "-v",
+                "--ignore=tests/integration",
+            ],
+            strategy,
+            run_env=unit_env,
+        )
+    else:
+        skipped("Strategy unit and contract tests", "dependency installation failed")
+
+    backtest = root / "modules/backtest"
+    step(
+        "Backtest unit and contract tests",
+        [sys.executable, "-m", "pytest", "tests/", "-v"],
+        backtest,
+        run_env=unit_env,
+    )
+
+    db = root / "modules/nooshare_db"
+    migration_ok = step(
+        "Warehouse disposable PostgreSQL migration",
+        ["uv", "run", "python", "-m", "alembic", "upgrade", "head"],
+        db,
+        run_env=warehouse_migration_env(env),
+    )
+    if not migration_ok:
+        for name in (
+            "Backtest PostgreSQL integration",
+            "Backtest integration no-skip assertion",
+            "Strategy-to-Backtest PostgreSQL integration",
+            "Strategy integration no-skip assertion",
+        ):
+            skipped(name, "Warehouse disposable migration failed")
+        return
+
+    backtest_db_ok = step(
+        "Backtest PostgreSQL integration",
+        [
+            sys.executable, "-m", "pytest", "tests/integration",
+            "--ignore=tests/integration/test_cross_repo_integration.py",
+            "-v", "--junitxml=integration.xml",
+        ],
+        backtest,
+        run_env=env,
+    )
+    if backtest_db_ok:
+        step(
+            "Backtest integration no-skip assertion",
+            [
+                sys.executable, "-c",
+                "import sys,xml.etree.ElementTree as E; "
+                "r=E.parse('integration.xml').getroot(); "
+                "s=r if r.tag=='testsuite' else r.find('testsuite'); "
+                "n=int(s.get('tests',0)); k=int(s.get('skipped',0)); "
+                "f=int(s.get('failures',0))+int(s.get('errors',0)); "
+                "print(f'tests={n} skipped={k} failures={f}'); "
+                "sys.exit(1 if n==0 or k or f else 0)",
+            ],
+            backtest,
+            run_env=env,
+        )
+    else:
+        skipped("Backtest integration no-skip assertion", "pytest command failed")
+
+    strategy_db_ok = step(
+        "Strategy-to-Backtest PostgreSQL integration",
+        [
+            sys.executable, "-m", "pytest",
+            "tests/integration",
+            "tests/infrastructure/test_universe_dataset_persistence.py",
+            "-v", "--junitxml=integration.xml",
+        ],
+        strategy,
+        run_env=env,
+    )
+    if strategy_db_ok:
+        step(
+            "Strategy integration no-skip assertion",
+            [
+                sys.executable, "-c",
+                "import sys,xml.etree.ElementTree as E; "
+                "r=E.parse('integration.xml').getroot(); "
+                "s=r if r.tag=='testsuite' else r.find('testsuite'); "
+                "n=int(s.get('tests',0)); k=int(s.get('skipped',0)); "
+                "f=int(s.get('failures',0))+int(s.get('errors',0)); "
+                "print(f'tests={n} skipped={k} failures={f}'); "
+                "sys.exit(1 if n==0 or k or f else 0)",
+            ],
+            strategy,
+            run_env=env,
+        )
+    else:
+        skipped("Strategy integration no-skip assertion", "pytest command failed")
+
+
 def run_profile(profile, commit):
     if profile not in PROFILES:
         raise ValueError("unsupported profile")
@@ -185,11 +419,11 @@ def run_profile(profile, commit):
         raise RuntimeError("fixed-SHA source checkout missing or mismatched")
     env, rows, private_failures = test_env(profile), [], []
 
-    def step(name, command, cwd):
+    def step(name, command, cwd, run_env=None):
         started = time.monotonic()
         try:
             result = subprocess.run(
-                command, cwd=cwd, env=env, capture_output=True, text=True, timeout=1200
+                command, cwd=cwd, env=run_env or env, capture_output=True, text=True, timeout=1200
             )
             output = (result.stdout or "") + (result.stderr or "")
             item = {
@@ -240,13 +474,56 @@ def run_profile(profile, commit):
     db = root / "modules/nooshare_db"
     locked = step("nooshare_db dependency lock", ["uv", "sync", "--extra", "dev", "--locked"], db)
     if locked:
-        step("nooshare_db tests", ["uv", "run", "pytest", "-q"], db)
+        db_test_env = env.copy()
+        for key in ("DATABASE_URL", "BACKTEST_REQUIRE_DB", "STRATEGY_REQUIRE_DB", "PGHOST",
+                    "PGPORT", "PGUSER", "PGPASSWORD", "ZSCORE_TEST_DATABASE_URL"):
+            db_test_env.pop(key, None)
+        step("nooshare_db tests", ["uv", "run", "pytest", "-q"], db, run_env=db_test_env)
         if profile == "full":
             step("nooshare_db build", ["uv", "build"], db)
     else:
         skipped("nooshare_db tests", "dependency installation failed")
         if profile == "full":
             skipped("nooshare_db build", "dependency installation failed")
+
+    if profile == "full":
+        provision_started = time.monotonic()
+        try:
+            prepare_full_profile_databases()
+            rows.append({
+                "name": "Provision full-profile disposable databases",
+                "status": "passed", "exit_code": 0,
+                "seconds": round(time.monotonic() - provision_started, 2),
+                "passed": 0, "skipped": 0, "failed": 0,
+            })
+            print("\\n=== Provision full-profile disposable databases: passed ===")
+            run_full_profile_modules(root, env, step, skipped)
+        except Exception as exc:  # noqa: BLE001 - surfaced as a failed test stage
+            rows.append({
+                "name": "Provision full-profile disposable databases",
+                "status": "failed", "exit_code": 1,
+                "seconds": round(time.monotonic() - provision_started, 2),
+                "passed": 0, "skipped": 0, "failed": 1,
+            })
+            private_failures.append({
+                "name": "Provision full-profile disposable databases",
+                "command": ["psycopg", "CREATE DATABASE indicators_ci/backtest_ci"],
+                "exit_code": 1, "stdout": "", "stderr": repr(exc),
+            })
+            for name in (
+                "Indicators Python tests", "Indicators Go build",
+                "Indicators Go unit tests", "Indicators PostgreSQL Producer integration",
+                "Install local Indicators distribution",
+                "Install local nooshare_db distribution",
+                "Install local Backtest distribution",
+                "Install local Strategy distribution",
+                "Warehouse disposable PostgreSQL migration",
+                "Strategy unit and contract tests", "Backtest unit and contract tests",
+                "Backtest PostgreSQL integration", "Backtest integration no-skip assertion",
+                "Strategy-to-Backtest PostgreSQL integration",
+                "Strategy integration no-skip assertion",
+            ):
+                skipped(name, "disposable full-profile databases could not be provisioned")
 
     failed = sum(r["status"] == "failed" for r in rows)
     skipped_commands = sum(r["status"] == "skipped" for r in rows)
