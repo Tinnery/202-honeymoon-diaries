@@ -158,9 +158,10 @@ def run_alembic_migration(
         print(f"Target database: {target_db}")
         print("Generating SQL without applying...\n")
         
-        # Run alembic upgrade head in offline mode (generates SQL)
+        # Run alembic upgrade --sql head in offline mode (generates SQL)
+        # --sql flag must come BEFORE the revision to trigger offline mode
         result = subprocess.run(
-            ["alembic", "upgrade", "head"],
+            ["alembic", "upgrade", "--sql", "head"],
             cwd=str(alembic_dir),
             env=env,
             capture_output=True,
