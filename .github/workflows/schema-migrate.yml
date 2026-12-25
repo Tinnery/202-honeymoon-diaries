@@ -101,7 +101,7 @@ jobs:
         working-directory: ${{ runner.temp }}/nooshare-schema-migrate/nooshare/modules/nooshare_db
         run: uv pip install --python "$PWD/.venv/bin/python" "cryptography==46.0.4"
       - name: Install stunnel client
-        if: steps.request.outputs.operation == 'apply'
+        if: steps.request.outputs.operation == 'apply' || steps.request.outputs.operation == 'verify'
         run: |
           sudo apt-get -o Acquire::Retries=5 -o Acquire::ForceIPv4=true update -qq
           sudo apt-get -o Acquire::Retries=5 -o Acquire::ForceIPv4=true install -y -qq stunnel4
@@ -132,6 +132,22 @@ jobs:
           SOURCE_COMMIT: ${{ steps.request.outputs.source_commit }}
           DRY_RUN: "false"
           APPLY_LIVE_DDL: "true"
+          DIAGNOSTICS_PUBLIC_KEY_B64: ${{ steps.request.outputs.diagnostics_public_key_b64 }}
+          MONOREPO_DIR: ${{ runner.temp }}/nooshare-schema-migrate/nooshare
+          RUNNER_TEMP: ${{ runner.temp }}
+        run: uv run --project "${{ runner.temp }}/nooshare-schema-migrate/nooshare/modules/nooshare_db" --no-sync python .github/scripts/schema_migrate.py run
+      - name: Run schema migration (read-only verification)
+        if: steps.request.outputs.operation == 'verify'
+        env:
+          PROPOSAL: ${{ secrets.PROPOSAL }}
+          TUNNEL_CONFIG: ${{ secrets.TUNNEL_CONFIG }}
+          PG_CONFIG: ${{ secrets.PG_CONFIG }}
+          OPERATION: ${{ steps.request.outputs.operation }}
+          TARGET_DATABASE: ${{ steps.request.outputs.target_database }}
+          CONFIRM_DATABASE: ${{ steps.request.outputs.confirm_database }}
+          SOURCE_COMMIT: ${{ steps.request.outputs.source_commit }}
+          DRY_RUN: "false"
+          APPLY_LIVE_DDL: "false"
           DIAGNOSTICS_PUBLIC_KEY_B64: ${{ steps.request.outputs.diagnostics_public_key_b64 }}
           MONOREPO_DIR: ${{ runner.temp }}/nooshare-schema-migrate/nooshare
           RUNNER_TEMP: ${{ runner.temp }}
