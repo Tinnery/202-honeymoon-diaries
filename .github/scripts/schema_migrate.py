@@ -364,6 +364,44 @@ def dump_disposable_schema(target_db: str) -> str:
     return result.stdout
 
 
+def validate_live_database_identity(
+    identity: dict[str, Any], target_db: str, expected_user: str
+) -> dict[str, Any]:
+    if identity.get("database_name") != target_db:
+        raise RuntimeError("connected PostgreSQL database differs from requested target")
+    if identity.get("connected_user") != expected_user:
+        raise RuntimeError("connected PostgreSQL role differs from PG_CONFIG.pg_user")
+    return identity
+
+
+def live_database_identity(
+    database_url: str, target_db: str, expected_user: str
+) -> dict[str, Any]:
+    from sqlalchemy import create_engine, text
+
+    engine = create_engine(database_url, pool_pre_ping=True)
+    try:
+        with engine.connect() as connection:
+            identity = connection.execute(text("""
+                SELECT current_database() AS database_name,
+                       current_user AS connected_user,
+                       current_setting('server_version') AS server_version,
+                       pg_database_size(current_database()) AS database_size_bytes
+            """)).mappings().one()
+            checked = validate_live_database_identity(
+                dict(identity), target_db, expected_user
+            )
+            return {
+                "database_name": checked["database_name"],
+                "connected_user": checked["connected_user"],
+                "server_version": checked["server_version"],
+                "database_size_bytes": int(checked["database_size_bytes"]),
+                "read_only_verification": True,
+            }
+    finally:
+        engine.dispose()
+
+
 def verify_live_migration(database_url: str, monorepo_dir: Path) -> dict[str, Any]:
     from alembic.config import Config
     from alembic.script import ScriptDirectory
@@ -444,8 +482,10 @@ def main() -> None:
         raise SystemExit("dry_run operation requires DRY_RUN=true and APPLY_LIVE_DDL=false")
     if operation == "apply" and (dry_run or not apply_live):
         raise SystemExit("apply operation requires DRY_RUN=false and APPLY_LIVE_DDL=true")
-    if operation not in {"dry_run", "apply"}:
-        raise SystemExit("operation must be dry_run or apply")
+    if operation == "verify" and (dry_run or apply_live):
+        raise SystemExit("verify operation requires DRY_RUN=false and APPLY_LIVE_DDL=false")
+    if operation not in {"dry_run", "apply", "verify"}:
+        raise SystemExit("operation must be dry_run, apply, or verify")
 
     private_key = os.environ.get("DIAGNOSTICS_PUBLIC_KEY_B64", "")
     config = parse_infra_config()
@@ -487,23 +527,33 @@ def main() -> None:
                 stunnel_process = start_stunnel(config, Path(tmpdir))
                 database_url = build_database_url(config, target_db)
                 result["execution_target"] = "authorized standalone Pro trial database"
-                result["preflight"] = live_target_preflight(
+
+            if operation == "verify":
+                result["identity"] = live_database_identity(
                     database_url, target_db, config["pg_user"]
                 )
-
-            migration = run_alembic_migration(database_url, target_db, monorepo_dir)
-            result["migration"] = migration
-            if not migration["success"]:
-                result["success"] = False
-            else:
-                result["postflight"] = verify_live_migration(database_url, monorepo_dir)
-                if dry_run:
-                    schema_dump = dump_disposable_schema(target_db)
-                    result["schema_dump_sql"] = schema_dump
-                    result["schema_dump_sha256"] = hashlib.sha256(
-                        schema_dump.encode("utf-8")
-                    ).hexdigest()
+                result["verification"] = verify_live_migration(
+                    database_url, monorepo_dir
+                )
                 result["success"] = True
+            else:
+                if not dry_run:
+                    result["preflight"] = live_target_preflight(
+                        database_url, target_db, config["pg_user"]
+                    )
+                migration = run_alembic_migration(database_url, target_db, monorepo_dir)
+                result["migration"] = migration
+                if not migration["success"]:
+                    result["success"] = False
+                else:
+                    result["postflight"] = verify_live_migration(database_url, monorepo_dir)
+                    if dry_run:
+                        schema_dump = dump_disposable_schema(target_db)
+                        result["schema_dump_sql"] = schema_dump
+                        result["schema_dump_sha256"] = hashlib.sha256(
+                            schema_dump.encode("utf-8")
+                        ).hexdigest()
+                    result["success"] = True
         except Exception as exc:
             result["success"] = False
             result["failure"] = {
