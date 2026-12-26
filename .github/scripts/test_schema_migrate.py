@@ -45,6 +45,9 @@ def test_readonly_config_uses_dedicated_nooshare_role(monkeypatch):
 
 
 def test_readonly_config_requires_dedicated_secret_and_role(monkeypatch):
+    monkeypatch.setenv("TUNNEL_CONFIG", json.dumps({
+        "stunnel_host": "tunnel-host", "stunnel_psk": "tunnel-psk",
+    }))
     monkeypatch.delenv("NOOSHARE_RO_PG_CONFIG", raising=False)
     with pytest.raises(ValueError, match="NOOSHARE_RO_PG_CONFIG"):
         migration.parse_infra_config(read_only=True)
