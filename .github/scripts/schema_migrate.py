@@ -175,7 +175,6 @@ def parse_infra_config(*, read_only: bool = False) -> dict[str, Any]:
         raise ValueError(f"{pg_config_name} must define a non-empty pg_db")
 
     return config
-    return config
 
 
 def validate_target_database(target_db: str, confirm_db: str, configured_db: str) -> None:
