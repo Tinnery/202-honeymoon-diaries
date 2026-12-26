@@ -78,6 +78,7 @@ def test_test_env_is_credential_free(profile, monkeypatch):
         "PROPOSAL", "MATRIX_REPO_READ_TOKEN", "DB_READER_REQUEST_PRIVATE_KEY"
     ))
     if profile == "unit":
+        assert "STRATEGY_TEST_DATABASE_DISPOSABLE" not in env
         assert "INGEST_TEST_DATABASE_URL" not in env
         assert "INGEST_FINANCE_TEST_DATABASE_URL" not in env
         assert "INGEST_REQUIRE_DB_TESTS" not in env
@@ -86,6 +87,10 @@ def test_test_env_is_credential_free(profile, monkeypatch):
             "WAREHOUSE_TEST_PG_USER", "WAREHOUSE_TEST_PG_PASSWORD"
         ))
     else:
+        if profile == "full":
+            assert env["STRATEGY_TEST_DATABASE_DISPOSABLE"] == "1"
+        else:
+            assert "STRATEGY_TEST_DATABASE_DISPOSABLE" not in env
         assert env["INGEST_TEST_DATABASE_URL"] == ci.PG_URL
         assert env["INGEST_LISTING_TEST_ADMIN_DATABASE_URL"] == ci.PG_ADMIN_URL
         assert env["INGEST_FINANCE_TEST_DATABASE_URL"] == ci.FINANCE_PG_URL
@@ -111,6 +116,7 @@ def test_full_profile_keeps_database_apply_gate_scoped_to_migrations(monkeypatch
     assert env["DATABASE_URL"].endswith("/backtest_ci")
     assert env["BACKTEST_REQUIRE_DB"] == "1"
     assert env["STRATEGY_REQUIRE_DB"] == "1"
+    assert env["STRATEGY_TEST_DATABASE_DISPOSABLE"] == "1"
     assert env["PGHOST"] == "127.0.0.1"
     assert env["PGPORT"] == "5432"
     assert env["PGUSER"] == "postgres"
@@ -251,10 +257,52 @@ def test_unit_test_env_removes_finance_database_endpoint():
         "INGEST_FINANCE_TEST_DATABASE_URL": "postgres://disposable.invalid/db",
         "INGEST_TEST_DATABASE_URL": "postgres://disposable.invalid/db",
         "INGEST_REQUIRE_DB_TESTS": "1",
+        "STRATEGY_TEST_DATABASE_DISPOSABLE": "1",
     })
     assert "INGEST_FINANCE_TEST_DATABASE_URL" not in env
     assert "INGEST_TEST_DATABASE_URL" not in env
     assert "INGEST_REQUIRE_DB_TESTS" not in env
+    assert "STRATEGY_TEST_DATABASE_DISPOSABLE" not in env
+
+
+def test_full_profile_routes_provider_api_contracts_to_disposable_database(
+    tmp_path, monkeypatch
+):
+    """Provider API DB contracts run only with the explicit backtest_ci disposable DB."""
+    runner_temp = tmp_path / "runner-temp"
+    checkout = tmp_path / "source" / "nooshare"
+    checkout.mkdir(parents=True)
+    monkeypatch.setenv("RUNNER_TEMP", str(runner_temp))
+    env = {
+        "DATABASE_URL": "postgresql://postgres:postgres@127.0.0.1:5432/backtest_ci",
+        "STRATEGY_REQUIRE_DB": "1",
+        "STRATEGY_TEST_DATABASE_DISPOSABLE": "1",
+    }
+    calls = []
+
+    def step(name, command, cwd, run_env=None):
+        calls.append({
+            "name": name,
+            "command": command,
+            "cwd": cwd,
+            "run_env": run_env,
+        })
+        return True
+
+    skipped = []
+    ci.run_full_profile_modules(checkout, env, step, lambda name, reason: skipped.append((name, reason)))
+
+    unit = next(x for x in calls if x["name"] == "Strategy unit and contract tests")
+    assert "--ignore=tests/contract/test_provider_api.py" in unit["command"]
+    assert "STRATEGY_TEST_DATABASE_DISPOSABLE" not in unit["run_env"]
+    assert "DATABASE_URL" not in unit["run_env"]
+
+    integration = next(x for x in calls if x["name"] == "Strategy-to-Backtest PostgreSQL integration")
+    assert "tests/contract/test_provider_api.py" in integration["command"]
+    assert integration["run_env"]["DATABASE_URL"].endswith("/backtest_ci")
+    assert integration["run_env"]["STRATEGY_REQUIRE_DB"] == "1"
+    assert integration["run_env"]["STRATEGY_TEST_DATABASE_DISPOSABLE"] == "1"
+    assert skipped == []
 
 
 def test_integration_junit_report_path_is_outside_checkout(tmp_path, monkeypatch):
