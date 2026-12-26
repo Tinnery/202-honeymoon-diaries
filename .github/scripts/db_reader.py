@@ -535,7 +535,7 @@ def validate_readonly_role_facts(facts: dict[str, Any] | None) -> None:
         # These are permission-category identifiers only; never include connection
         # values, object names, SQL text, or database rows in the diagnostic.
         error = RequestError(
-            "configured PROPOSAL database role is not least-privilege read-only; "
+            "configured PostgreSQL role is not least-privilege read-only; "
             f"blocking_flags={','.join(elevated)}"
         )
         # Expose only fixed permission-category identifiers in encrypted
@@ -1038,7 +1038,7 @@ def run() -> int:
         spec = decrypt_request(encrypted_request, request_private_key)
 
         phase = "database_config"
-        config = parse_infra_config()
+        config = parse_infra_config(read_only=True)
 
         with tempfile.TemporaryDirectory(prefix="101-db-reader-") as temp_dir:
             phase = "stunnel_start"
