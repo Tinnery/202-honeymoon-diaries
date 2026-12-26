@@ -263,3 +263,69 @@ def test_operation_mode_rejects_unsafe_combinations(
 ):
     with pytest.raises(ValueError):
         migration.validate_operation_mode(operation, dry_run, apply_live)
+
+def test_nooshare_database_schema_boundary_matches_current_ownership():
+    assert migration.WAREHOUSE_DDL_SCHEMAS == frozenset({
+        "market", "strategy_lab", "backtest", "tong", "ju",
+        "iwen", "finance", "capital", "cninfo",
+    })
+    assert "indicators" in migration.ALLOWED_DATABASE_SCHEMAS
+    assert "indicators" not in migration.WAREHOUSE_DDL_SCHEMAS
+    assert migration.REQUIRED_WAREHOUSE_SCHEMAS == migration.WAREHOUSE_DDL_SCHEMAS
+
+
+def test_data_audit_is_a_fixed_select_only_allowlist():
+    assert set(migration.DATA_AUDIT_QUERIES) == set(migration.DATA_AUDIT_EXPECTED_ROWS)
+    for query in migration.DATA_AUDIT_QUERIES.values():
+        normalized = query.strip().upper()
+        assert normalized.startswith("SELECT ")
+        assert ";" not in normalized
+        assert not any(token in normalized for token in (
+            " INSERT ", " UPDATE ", " DELETE ", " CREATE ", " ALTER ", " DROP ",
+            " TRUNCATE ", " CALL ",
+        ))
+    assert "WHERE TRADE_DATE BETWEEN DATE '2026-11-23' AND DATE '2026-11-27'" in (
+        migration.DATA_AUDIT_QUERIES[
+            "market.intraday_bar.2026-11-23..2026-11-27"
+        ].upper()
+    )
+
+
+def test_data_audit_reports_exact_counts_and_documented_gaps(monkeypatch):
+    from contextlib import nullcontext
+
+    class Result:
+        def __init__(self, value):
+            self.value = value
+        def mappings(self):
+            return self
+        def one(self):
+            return self.value
+
+    class Connection:
+        def __init__(self):
+            self.queries = []
+            self.statements = []
+        def begin_nested(self):
+            return nullcontext()
+        def exec_driver_sql(self, statement):
+            self.statements.append(statement)
+        def execute(self, query):
+            self.queries.append(str(query))
+            key = next(
+                name for name, sql in migration.DATA_AUDIT_QUERIES.items()
+                if sql == str(query)
+            )
+            expected = migration.DATA_AUDIT_EXPECTED_ROWS[key]
+            return Result({"row_count": expected})
+
+    connection = Connection()
+    result = migration.verify_live_data(connection)
+    assert result["read_only"] is True
+    assert result["all_expected_counts_match"] is True
+    assert len(result["checks"]) == len(migration.DATA_AUDIT_QUERIES)
+    assert all(item["query_status"] == "passed" for item in result["checks"].values())
+    assert all("statement_timeout" in statement for statement in connection.statements)
+    assert "finance.income_statement" in result["checks"]
+    assert result["checks"]["finance.income_statement"]["row_count"] == 0
+    assert result["checks"]["finance.cash_flow"]["row_count"] == 0

@@ -18,7 +18,82 @@ REPOSITORY = "Tinnery/nooshare"
 REQUEST_SCHEMA = "nooshare.schema-migrate.request.v1"
 REMOTE = "https://github.com/Tinnery/nooshare.git"
 ALLOWED_DATABASES = {"nooshare"}
-ALLOWED_DDL_SCHEMAS = {"public", "market", "strategy_lab", "backtest", "tong", "ju"}
+WAREHOUSE_DDL_SCHEMAS = frozenset({
+    "market", "strategy_lab", "backtest", "tong", "ju",
+    "iwen", "finance", "capital", "cninfo",
+})
+# indicators.* is a separately owned schema; it belongs to the database
+# boundary but not to Warehouse's DDL authority.
+OTHER_OWNER_SCHEMAS = frozenset({"indicators"})
+ALLOWED_DATABASE_SCHEMAS = frozenset(
+    {"public"} | WAREHOUSE_DDL_SCHEMAS | OTHER_OWNER_SCHEMAS
+)
+REQUIRED_WAREHOUSE_SCHEMAS = WAREHOUSE_DDL_SCHEMAS
+
+# Fixed, bounded-purpose SELECT inventory for the NooShare target database.
+# Large intraday data is checked only over the explicitly reproduced R14 window;
+# no unrestricted count is run over the 1.3B-row intraday table.
+DATA_AUDIT_QUERIES = {
+    "market.listing": "SELECT COUNT(*) AS row_count FROM market.listing",
+    "market.daily_bar": (
+        "SELECT COUNT(*) AS row_count, MIN(trade_date)::text AS min_trade_date, "
+        "MAX(trade_date)::text AS max_trade_date FROM market.daily_bar"
+    ),
+    "market.daily_bar_hfq": (
+        "SELECT COUNT(*) AS row_count, MIN(trade_date)::text AS min_trade_date, "
+        "MAX(trade_date)::text AS max_trade_date FROM market.daily_bar_hfq"
+    ),
+    "market.daily_adjustment_factor": (
+        "SELECT COUNT(*) AS row_count, MIN(trade_date)::text AS min_trade_date, "
+        "MAX(trade_date)::text AS max_trade_date FROM market.daily_adjustment_factor"
+    ),
+    "market.intraday_bar.2026-11-23..2026-11-27": (
+        "SELECT COUNT(*) AS row_count, MIN(trade_date)::text AS min_trade_date, "
+        "MAX(trade_date)::text AS max_trade_date FROM market.intraday_bar "
+        "WHERE trade_date BETWEEN DATE '2026-11-23' AND DATE '2026-11-27'"
+    ),
+    "iwen.limit_up": "SELECT COUNT(*) AS row_count FROM iwen.limit_up",
+    "indicators.listing_zscore": (
+        "SELECT COUNT(*) AS row_count FROM indicators.listing_zscore"
+    ),
+    "indicators.change_point_features": (
+        "SELECT COUNT(*) AS row_count FROM indicators.change_point_features"
+    ),
+    "finance.quarterly_report": (
+        "SELECT COUNT(*) AS row_count FROM finance.quarterly_report"
+    ),
+    "finance.balance_sheet": (
+        "SELECT COUNT(*) AS row_count FROM finance.balance_sheet"
+    ),
+    "finance.income_statement": (
+        "SELECT COUNT(*) AS row_count FROM finance.income_statement"
+    ),
+    "finance.cash_flow": "SELECT COUNT(*) AS row_count FROM finance.cash_flow",
+    "cninfo.pub_date": "SELECT COUNT(*) AS row_count FROM cninfo.pub_date",
+    "tong.g4tic_tick": "SELECT COUNT(*) AS row_count FROM tong.g4tic_tick",
+    "tong.g4tic_tick_ingest_manifest": (
+        "SELECT COUNT(*) AS row_count FROM tong.g4tic_tick_ingest_manifest"
+    ),
+}
+DATA_AUDIT_EXPECTED_ROWS = {
+    "market.listing": 14_605,
+    "market.daily_bar": 21_069_064,
+    "market.daily_bar_hfq": 21_069_064,
+    "market.daily_adjustment_factor": 21_069_064,
+    "market.intraday_bar.2026-11-23..2026-11-27": 10_303_062,
+    "iwen.limit_up": 42_096,
+    "indicators.listing_zscore": 126_414_384,
+    "indicators.change_point_features": 14_944_950,
+    "finance.quarterly_report": 498_428,
+    "finance.balance_sheet": 106,
+    # These empty tables are documented source/product gaps, not successful
+    # acquisition outputs. Their zero counts are reported explicitly.
+    "finance.income_statement": 0,
+    "finance.cash_flow": 0,
+    "tong.g4tic_tick": 0,
+    "tong.g4tic_tick_ingest_manifest": 0,
+    "cninfo.pub_date": 77_412,
+}
 
 
 def parse_json_env(name: str) -> dict[str, Any]:
@@ -413,6 +488,50 @@ def live_database_identity(
         engine.dispose()
 
 
+def verify_live_data(connection) -> dict[str, Any]:
+    """Run only the version-controlled aggregate SELECT allowlist in a read-only transaction."""
+    from sqlalchemy import text
+
+    checks: dict[str, Any] = {}
+    for name, query in DATA_AUDIT_QUERIES.items():
+        try:
+            with connection.begin_nested():
+                connection.exec_driver_sql("SET LOCAL statement_timeout = '300000ms'")
+                row = connection.execute(text(query)).mappings().one()
+                values = dict(row)
+                actual = int(values["row_count"])
+                expected = DATA_AUDIT_EXPECTED_ROWS[name]
+                checks[name] = {
+                    **values,
+                    "row_count": actual,
+                    "expected_row_count": expected,
+                    "matches_expected": actual == expected,
+                    "query_status": "passed",
+                }
+        except Exception as exc:
+            checks[name] = {
+                "expected_row_count": DATA_AUDIT_EXPECTED_ROWS[name],
+                "matches_expected": False,
+                "query_status": "failed",
+                "failure_class": type(exc).__name__,
+                "failure_message": str(exc)[:500],
+            }
+    return {
+        "checks": checks,
+        "all_expected_counts_match": all(
+            item["query_status"] == "passed" and item["matches_expected"]
+            for item in checks.values()
+        ),
+        "read_only": True,
+        "query_allowlist_size": len(DATA_AUDIT_QUERIES),
+        "scope_note": (
+            "Exact COUNT(*) for listed relations; intraday_bar is restricted to "
+            "2026-11-23..2026-11-27. Zero rows in finance income_statement/cash_flow "
+            "and tong g4tic_tick tables are known source/producer gaps."
+        ),
+    }
+
+
 def verify_live_migration(database_url: str, monorepo_dir: Path) -> dict[str, Any]:
     from alembic.config import Config
     from alembic.script import ScriptDirectory
@@ -423,45 +542,58 @@ def verify_live_migration(database_url: str, monorepo_dir: Path) -> dict[str, An
     engine = create_engine(database_url, pool_pre_ping=True)
     try:
         with engine.connect() as connection:
-            schemas = set(connection.execute(text("""
-                SELECT nspname FROM pg_namespace
-                WHERE nspname NOT IN ('pg_catalog', 'information_schema')
-                  AND nspname NOT LIKE 'pg_toast%'
-            """)).scalars().all())
-            unexpected_schemas = schemas - ALLOWED_DDL_SCHEMAS
-            if unexpected_schemas:
-                raise RuntimeError(f"migration created schemas outside Warehouse DDL authority: {sorted(unexpected_schemas)}")
-            required_schemas = {"public", "market", "strategy_lab", "backtest", "tong", "ju"}
-            missing_schemas = required_schemas - schemas
-            if missing_schemas:
-                raise RuntimeError(f"migration did not create all expected Warehouse schemas: {sorted(missing_schemas)}")
-            relation_counts = dict(connection.execute(text("""
-                SELECT n.nspname, count(*)
-                FROM pg_class AS c
-                JOIN pg_namespace AS n ON n.oid = c.relnamespace
-                WHERE n.nspname NOT IN ('pg_catalog', 'information_schema')
-                  AND n.nspname NOT LIKE 'pg_toast%'
-                  AND c.relkind IN ('r', 'p', 'v', 'm', 'f', 'S')
-                GROUP BY n.nspname
-            """)).all())
-            versions = set(connection.execute(text(
-                "SELECT version_num FROM public.warehouse_alembic_version"
-            )).scalars().all())
-            if not heads or versions != heads:
-                raise RuntimeError("persisted Alembic ledger does not match the source revision heads")
-            if not relation_counts:
-                raise RuntimeError("migration reported success but no relations were created")
-            return {
-                "schema_names": sorted(schemas),
-                "relation_counts_by_schema": relation_counts,
-                "alembic_heads": sorted(heads),
-                "persisted_versions": sorted(versions),
-                "ledger_matches_heads": True,
-                "all_schemas_within_warehouse_ddl_authority": True,
-            }
+            with connection.begin():
+                # This verify operation must never acquire a write transaction.
+                connection.exec_driver_sql("SET TRANSACTION READ ONLY")
+                connection.exec_driver_sql("SET LOCAL statement_timeout = '300000ms'")
+                schemas = set(connection.execute(text("""
+                    SELECT nspname FROM pg_namespace
+                    WHERE nspname NOT IN ('pg_catalog', 'information_schema')
+                      AND nspname NOT LIKE 'pg_toast%'
+                """)).scalars().all())
+                unexpected_schemas = schemas - ALLOWED_DATABASE_SCHEMAS
+                if unexpected_schemas:
+                    raise RuntimeError(
+                        f"database has schemas outside the NooShare module boundary: {sorted(unexpected_schemas)}"
+                    )
+                missing_warehouse_schemas = REQUIRED_WAREHOUSE_SCHEMAS - schemas
+                if missing_warehouse_schemas:
+                    raise RuntimeError(
+                        f"Warehouse-owned schemas are missing: {sorted(missing_warehouse_schemas)}"
+                    )
+                if not OTHER_OWNER_SCHEMAS.issubset(schemas):
+                    raise RuntimeError(
+                        f"separately owned schemas are missing: {sorted(OTHER_OWNER_SCHEMAS - schemas)}"
+                    )
+                relation_counts = dict(connection.execute(text("""
+                    SELECT n.nspname, count(*)
+                    FROM pg_class AS c
+                    JOIN pg_namespace AS n ON n.oid = c.relnamespace
+                    WHERE n.nspname NOT IN ('pg_catalog', 'information_schema')
+                      AND n.nspname NOT LIKE 'pg_toast%'
+                      AND c.relkind IN ('r', 'p', 'v', 'm', 'f', 'S')
+                    GROUP BY n.nspname
+                """)).all())
+                versions = set(connection.execute(text(
+                    "SELECT version_num FROM public.warehouse_alembic_version"
+                )).scalars().all())
+                ledger_matches_heads = bool(heads) and versions == heads
+                data_audit = verify_live_data(connection)
+                return {
+                    "schema_names": sorted(schemas),
+                    "warehouse_ddl_schemas": sorted(WAREHOUSE_DDL_SCHEMAS),
+                    "separately_owned_schemas": sorted(OTHER_OWNER_SCHEMAS),
+                    "relation_counts_by_schema": relation_counts,
+                    "alembic_heads": sorted(heads),
+                    "persisted_versions": sorted(versions),
+                    "ledger_matches_heads": ledger_matches_heads,
+                    "ledger_pending_revisions": sorted(heads - versions),
+                    "ledger_unexpected_revisions": sorted(versions - heads),
+                    "all_schemas_within_expected_monorepo_boundary": True,
+                    "data_audit": data_audit,
+                }
     finally:
         engine.dispose()
-
 
 def main() -> None:
     mode = sys.argv[1] if len(sys.argv) > 1 else "run"
@@ -542,7 +674,10 @@ def main() -> None:
                 result["verification"] = verify_live_migration(
                     database_url, monorepo_dir
                 )
-                result["success"] = True
+                result["success"] = (
+                    result["verification"]["ledger_matches_heads"]
+                    and result["verification"]["data_audit"]["all_expected_counts_match"]
+                )
             else:
                 if not dry_run:
                     result["preflight"] = live_target_preflight(
