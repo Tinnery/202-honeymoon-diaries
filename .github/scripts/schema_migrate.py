@@ -460,30 +460,44 @@ def validate_live_database_identity(
     return identity
 
 
+def live_database_identity_on_connection(
+    connection, target_db: str, expected_user: str
+) -> dict[str, Any]:
+    """Read identity from the caller's existing transaction/connection."""
+    from sqlalchemy import text
+
+    identity = connection.execute(text("""
+        SELECT current_database() AS database_name,
+               current_user AS connected_user,
+               current_setting('server_version') AS server_version,
+               pg_database_size(current_database()) AS database_size_bytes
+    """)).mappings().one()
+    checked = validate_live_database_identity(
+        dict(identity), target_db, expected_user
+    )
+    return {
+        "database_name": checked["database_name"],
+        "connected_user": checked["connected_user"],
+        "server_version": checked["server_version"],
+        "database_size_bytes": int(checked["database_size_bytes"]),
+        "read_only_verification": True,
+    }
+
+
 def live_database_identity(
     database_url: str, target_db: str, expected_user: str
 ) -> dict[str, Any]:
-    from sqlalchemy import create_engine, text
+    """Standalone identity helper retained for unit/manual diagnostics."""
+    from sqlalchemy import create_engine
 
     engine = create_engine(database_url, pool_pre_ping=True)
     try:
         with engine.connect() as connection:
-            identity = connection.execute(text("""
-                SELECT current_database() AS database_name,
-                       current_user AS connected_user,
-                       current_setting('server_version') AS server_version,
-                       pg_database_size(current_database()) AS database_size_bytes
-            """)).mappings().one()
-            checked = validate_live_database_identity(
-                dict(identity), target_db, expected_user
-            )
-            return {
-                "database_name": checked["database_name"],
-                "connected_user": checked["connected_user"],
-                "server_version": checked["server_version"],
-                "database_size_bytes": int(checked["database_size_bytes"]),
-                "read_only_verification": True,
-            }
+            with connection.begin():
+                connection.exec_driver_sql("SET TRANSACTION READ ONLY")
+                return live_database_identity_on_connection(
+                    connection, target_db, expected_user
+                )
     finally:
         engine.dispose()
 
@@ -532,68 +546,60 @@ def verify_live_data(connection) -> dict[str, Any]:
     }
 
 
-def verify_live_migration(database_url: str, monorepo_dir: Path) -> dict[str, Any]:
+def verify_live_migration(connection, monorepo_dir: Path) -> dict[str, Any]:
+    """Verify schema, ledger and data through the caller's read-only connection."""
     from alembic.config import Config
     from alembic.script import ScriptDirectory
-    from sqlalchemy import create_engine, text
+    from sqlalchemy import text
 
     alembic_dir = monorepo_dir / "modules" / "nooshare_db"
     heads = set(ScriptDirectory.from_config(Config(str(alembic_dir / "alembic.ini"))).get_heads())
-    engine = create_engine(database_url, pool_pre_ping=True)
-    try:
-        with engine.connect() as connection:
-            with connection.begin():
-                # This verify operation must never acquire a write transaction.
-                connection.exec_driver_sql("SET TRANSACTION READ ONLY")
-                connection.exec_driver_sql("SET LOCAL statement_timeout = '300000ms'")
-                schemas = set(connection.execute(text("""
-                    SELECT nspname FROM pg_namespace
-                    WHERE nspname NOT IN ('pg_catalog', 'information_schema')
-                      AND nspname NOT LIKE 'pg_toast%'
-                """)).scalars().all())
-                unexpected_schemas = schemas - ALLOWED_DATABASE_SCHEMAS
-                if unexpected_schemas:
-                    raise RuntimeError(
-                        f"database has schemas outside the NooShare module boundary: {sorted(unexpected_schemas)}"
-                    )
-                missing_warehouse_schemas = REQUIRED_WAREHOUSE_SCHEMAS - schemas
-                if missing_warehouse_schemas:
-                    raise RuntimeError(
-                        f"Warehouse-owned schemas are missing: {sorted(missing_warehouse_schemas)}"
-                    )
-                if not OTHER_OWNER_SCHEMAS.issubset(schemas):
-                    raise RuntimeError(
-                        f"separately owned schemas are missing: {sorted(OTHER_OWNER_SCHEMAS - schemas)}"
-                    )
-                relation_counts = dict(connection.execute(text("""
-                    SELECT n.nspname, count(*)
-                    FROM pg_class AS c
-                    JOIN pg_namespace AS n ON n.oid = c.relnamespace
-                    WHERE n.nspname NOT IN ('pg_catalog', 'information_schema')
-                      AND n.nspname NOT LIKE 'pg_toast%'
-                      AND c.relkind IN ('r', 'p', 'v', 'm', 'f', 'S')
-                    GROUP BY n.nspname
-                """)).all())
-                versions = set(connection.execute(text(
-                    "SELECT version_num FROM public.warehouse_alembic_version"
-                )).scalars().all())
-                ledger_matches_heads = bool(heads) and versions == heads
-                data_audit = verify_live_data(connection)
-                return {
-                    "schema_names": sorted(schemas),
-                    "warehouse_ddl_schemas": sorted(WAREHOUSE_DDL_SCHEMAS),
-                    "separately_owned_schemas": sorted(OTHER_OWNER_SCHEMAS),
-                    "relation_counts_by_schema": relation_counts,
-                    "alembic_heads": sorted(heads),
-                    "persisted_versions": sorted(versions),
-                    "ledger_matches_heads": ledger_matches_heads,
-                    "ledger_pending_revisions": sorted(heads - versions),
-                    "ledger_unexpected_revisions": sorted(versions - heads),
-                    "all_schemas_within_expected_monorepo_boundary": True,
-                    "data_audit": data_audit,
-                }
-    finally:
-        engine.dispose()
+    schemas = set(connection.execute(text("""
+        SELECT nspname FROM pg_namespace
+        WHERE nspname NOT IN ('pg_catalog', 'information_schema')
+          AND nspname NOT LIKE 'pg_toast%'
+    """)).scalars().all())
+    unexpected_schemas = schemas - ALLOWED_DATABASE_SCHEMAS
+    if unexpected_schemas:
+        raise RuntimeError(
+            f"database has schemas outside the NooShare module boundary: {sorted(unexpected_schemas)}"
+        )
+    missing_warehouse_schemas = REQUIRED_WAREHOUSE_SCHEMAS - schemas
+    if missing_warehouse_schemas:
+        raise RuntimeError(
+            f"Warehouse-owned schemas are missing: {sorted(missing_warehouse_schemas)}"
+        )
+    if not OTHER_OWNER_SCHEMAS.issubset(schemas):
+        raise RuntimeError(
+            f"separately owned schemas are missing: {sorted(OTHER_OWNER_SCHEMAS - schemas)}"
+        )
+    relation_counts = dict(connection.execute(text("""
+        SELECT n.nspname, count(*)
+        FROM pg_class AS c
+        JOIN pg_namespace AS n ON n.oid = c.relnamespace
+        WHERE n.nspname NOT IN ('pg_catalog', 'information_schema')
+          AND n.nspname NOT LIKE 'pg_toast%'
+          AND c.relkind IN ('r', 'p', 'v', 'm', 'f', 'S')
+        GROUP BY n.nspname
+    """)).all())
+    versions = set(connection.execute(text(
+        "SELECT version_num FROM public.warehouse_alembic_version"
+    )).scalars().all())
+    ledger_matches_heads = bool(heads) and versions == heads
+    data_audit = verify_live_data(connection)
+    return {
+        "schema_names": sorted(schemas),
+        "warehouse_ddl_schemas": sorted(WAREHOUSE_DDL_SCHEMAS),
+        "separately_owned_schemas": sorted(OTHER_OWNER_SCHEMAS),
+        "relation_counts_by_schema": relation_counts,
+        "alembic_heads": sorted(heads),
+        "persisted_versions": sorted(versions),
+        "ledger_matches_heads": ledger_matches_heads,
+        "ledger_pending_revisions": sorted(heads - versions),
+        "ledger_unexpected_revisions": sorted(versions - heads),
+        "all_schemas_within_expected_monorepo_boundary": True,
+        "data_audit": data_audit,
+    }
 
 def main() -> None:
     mode = sys.argv[1] if len(sys.argv) > 1 else "run"
@@ -668,16 +674,30 @@ def main() -> None:
                 result["execution_target"] = "authorized standalone Pro trial database"
 
             if operation == "verify":
-                result["identity"] = live_database_identity(
-                    database_url, target_db, config["pg_user"]
-                )
-                result["verification"] = verify_live_migration(
-                    database_url, monorepo_dir
-                )
-                result["success"] = (
-                    result["verification"]["ledger_matches_heads"]
-                    and result["verification"]["data_audit"]["all_expected_counts_match"]
-                )
+                from sqlalchemy import create_engine
+
+                engine = create_engine(database_url, pool_pre_ping=True)
+                try:
+                    with engine.connect() as connection:
+                        with connection.begin():
+                            # Identity, schema, ledger and data checks share one
+                            # server-side read-only transaction and one tunnel session.
+                            connection.exec_driver_sql("SET TRANSACTION READ ONLY")
+                            connection.exec_driver_sql(
+                                "SET LOCAL statement_timeout = '300000ms'"
+                            )
+                            result["identity"] = live_database_identity_on_connection(
+                                connection, target_db, config["pg_user"]
+                            )
+                            result["verification"] = verify_live_migration(
+                                connection, monorepo_dir
+                            )
+                            result["success"] = (
+                                result["verification"]["ledger_matches_heads"]
+                                and result["verification"]["data_audit"]["all_expected_counts_match"]
+                            )
+                finally:
+                    engine.dispose()
             else:
                 if not dry_run:
                     result["preflight"] = live_target_preflight(
