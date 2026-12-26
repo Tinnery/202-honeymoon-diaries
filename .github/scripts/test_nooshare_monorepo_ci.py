@@ -72,12 +72,14 @@ def test_test_env_is_credential_free(profile, monkeypatch):
                 "WAREHOUSE_TEST_PG_USER", "WAREHOUSE_TEST_PG_PASSWORD"):
         monkeypatch.setenv(key, "inherited-shared-value")
     monkeypatch.setenv("INGEST_TEST_DATABASE_URL", "postgres://shared.invalid/shared")
+    monkeypatch.setenv("INGEST_FINANCE_TEST_DATABASE_URL", "postgres://shared.invalid/finance")
     env = ci.test_env(profile)
     assert not any(k in env for k in (
         "PROPOSAL", "MATRIX_REPO_READ_TOKEN", "DB_READER_REQUEST_PRIVATE_KEY"
     ))
     if profile == "unit":
         assert "INGEST_TEST_DATABASE_URL" not in env
+        assert "INGEST_FINANCE_TEST_DATABASE_URL" not in env
         assert "INGEST_REQUIRE_DB_TESTS" not in env
         assert not any(k in env for k in (
             "WAREHOUSE_TEST_PG_HOST", "WAREHOUSE_TEST_PG_PORT",
@@ -86,6 +88,7 @@ def test_test_env_is_credential_free(profile, monkeypatch):
     else:
         assert env["INGEST_TEST_DATABASE_URL"] == ci.PG_URL
         assert env["INGEST_LISTING_TEST_ADMIN_DATABASE_URL"] == ci.PG_ADMIN_URL
+        assert env["INGEST_FINANCE_TEST_DATABASE_URL"] == ci.PG_URL
         assert env["INGEST_REQUIRE_DB_TESTS"] == "1"
         assert env["WAREHOUSE_TEST_PG_HOST"] == "127.0.0.1"
         assert env["WAREHOUSE_TEST_PG_PORT"] == "5432"
@@ -203,3 +206,38 @@ def test_pytest_counts_ignore_port_in_error_diagnostics():
     assert ci.counts(["uv", "run", "pytest"], output) == {
         "passed": 3, "skipped": 1, "failed": 2
     }
+
+
+def test_unit_test_env_removes_finance_database_endpoint():
+    env = ci.unit_test_env({
+        "INGEST_FINANCE_TEST_DATABASE_URL": "postgres://disposable.invalid/db",
+        "INGEST_TEST_DATABASE_URL": "postgres://disposable.invalid/db",
+        "INGEST_REQUIRE_DB_TESTS": "1",
+    })
+    assert "INGEST_FINANCE_TEST_DATABASE_URL" not in env
+    assert "INGEST_TEST_DATABASE_URL" not in env
+    assert "INGEST_REQUIRE_DB_TESTS" not in env
+
+
+def test_integration_junit_report_path_is_outside_checkout(tmp_path, monkeypatch):
+    checkout = tmp_path / "source" / "nooshare"
+    runner_temp = tmp_path / "runner-temp"
+    checkout.mkdir(parents=True)
+    monkeypatch.setenv("RUNNER_TEMP", str(runner_temp))
+    report = ci.integration_junit_report_path(checkout, "backtest")
+    assert report == runner_temp / "nooshare-monorepo-ci-reports" / "backtest.xml"
+    assert not report.is_relative_to(checkout)
+
+
+def test_integration_junit_report_path_rejects_source_tree(tmp_path, monkeypatch):
+    checkout = tmp_path / "source" / "nooshare"
+    checkout.mkdir(parents=True)
+    monkeypatch.setenv("RUNNER_TEMP", str(checkout / ".runtime"))
+    with pytest.raises(RuntimeError, match="outside the source checkout"):
+        ci.integration_junit_report_path(checkout, "strategy")
+
+
+def test_integration_junit_report_path_rejects_unsafe_name(tmp_path, monkeypatch):
+    monkeypatch.setenv("RUNNER_TEMP", str(tmp_path / "runner-temp"))
+    with pytest.raises(ValueError):
+        ci.integration_junit_report_path(tmp_path / "checkout", "../integration")

@@ -16,7 +16,7 @@ SCHEMA = "nooshare.monorepo-ci.request.v2"
 PROFILES = {"unit", "quant-db-integration", "full"}
 REMOTE = "https://github.com/Tinnery/nooshare.git"
 PG_URL = "postgres://postgres:postgres@127.0.0.1:5432/ingestion_test?sslmode=disable"
-PG_ADMIN_URL = "postgres://postgres:postgres@127.0.0.1:5432/ingestion_test?sslmode=disable"
+PG_ADMIN_URL = "postgres://postgres:postgres@127.0.0.1:5432/postgres?sslmode=disable"
 PROJECTS = (
     ("tong", "modules/acquisition/tong/tong-acquisition", ["--extra", "dev"]),
     ("finance", "modules/acquisition/finance", ["--extra", "dev"]),
@@ -135,7 +135,7 @@ def test_env(profile):
         "DB_READER_REQUEST_PRIVATE_KEY", "RUSTFS_ACCESS_KEY", "RUSTFS_SECRET_KEY",
         "RUSTFS_ACCESS_KEY_ID", "RUSTFS_SECRET_ACCESS_KEY", "RUSTFS_ENDPOINT",
         "INGEST_TEST_DATABASE_URL", "INGEST_LISTING_TEST_ADMIN_DATABASE_URL",
-        "INGEST_REQUIRE_DB_TESTS", "WAREHOUSE_TEST_PG_HOST", "WAREHOUSE_TEST_PG_PORT",
+        "INGEST_FINANCE_TEST_DATABASE_URL", "INGEST_REQUIRE_DB_TESTS", "WAREHOUSE_TEST_PG_HOST", "WAREHOUSE_TEST_PG_PORT",
         "WAREHOUSE_TEST_PG_USER", "WAREHOUSE_TEST_PG_PASSWORD",
         "ZSCORE_TEST_DATABASE_URL", "NOOSHARE_DB_URL", "NOOSHARE_DB_APPLY",
         "NOOSHARE_DB_CONFIRM_DATABASE", "warehouse_pg_database",
@@ -147,6 +147,7 @@ def test_env(profile):
         env.update({
             "INGEST_TEST_DATABASE_URL": PG_URL,
             "INGEST_LISTING_TEST_ADMIN_DATABASE_URL": PG_ADMIN_URL,
+            "INGEST_FINANCE_TEST_DATABASE_URL": PG_URL,
             "INGEST_REQUIRE_DB_TESTS": "1",
             "WAREHOUSE_TEST_PG_HOST": "127.0.0.1",
             "WAREHOUSE_TEST_PG_PORT": "5432",
@@ -188,7 +189,7 @@ def unit_test_env(test_environment):
         "WAREHOUSE_TEST_PG_HOST", "WAREHOUSE_TEST_PG_PORT",
         "WAREHOUSE_TEST_PG_USER", "WAREHOUSE_TEST_PG_PASSWORD",
         "INGEST_TEST_DATABASE_URL", "INGEST_LISTING_TEST_ADMIN_DATABASE_URL",
-        "INGEST_REQUIRE_DB_TESTS",
+        "INGEST_FINANCE_TEST_DATABASE_URL", "INGEST_REQUIRE_DB_TESTS",
     ):
         env.pop(key, None)
     return env
@@ -236,9 +237,54 @@ def prepare_full_profile_databases() -> None:
                 )
 
 
+
+def integration_junit_report_path(root: Path, report_name: str) -> Path:
+    """Return a JUnit path outside the checked-out source tree."""
+    if not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", report_name or ""):
+        raise ValueError("report_name must be a simple lowercase identifier")
+    source_root = root.resolve()
+    report_dir = (
+        Path(os.environ.get("RUNNER_TEMP", "/tmp"))
+        / "nooshare-monorepo-ci-reports"
+    ).resolve()
+    if report_dir == source_root or source_root in report_dir.parents:
+        raise RuntimeError("JUnit reports must be stored outside the source checkout")
+    report_dir.mkdir(parents=True, exist_ok=True)
+    return report_dir / f"{report_name}.xml"
+
+
 def run_full_profile_modules(root, env, step, skipped):
     """Run Indicators, Strategy and Backtest on the monorepo's local packages."""
     unit_env = unit_test_env(env)
+    backtest_report = integration_junit_report_path(root, "backtest-postgres-integration")
+    strategy_report = integration_junit_report_path(root, "strategy-backtest-integration")
+
+    # Workenv is part of the monorepo's delivered system, not an external
+    # authority checkout. Validate its migrated control-plane package in the
+    # same fixed-SHA full profile.
+    workenv_lock_ok = step(
+        "Workenv dependency lock",
+        ["uv", "sync", "--project", "workenv", "--extra", "dev", "--locked"],
+        root,
+        run_env=unit_env,
+    )
+    if workenv_lock_ok:
+        step(
+            "Workenv unit and source-export tests",
+            ["uv", "run", "--project", "workenv", "pytest", "workenv/tests", "-v"],
+            root,
+            run_env=unit_env,
+        )
+        step(
+            "Workenv monorepo structural validation",
+            ["uv", "run", "--project", "workenv", "workenv-check"],
+            root,
+            run_env=unit_env,
+        )
+    else:
+        skipped("Workenv unit and source-export tests", "Workenv dependency lock failed")
+        skipped("Workenv monorepo structural validation", "Workenv dependency lock failed")
+
     indicators = root / "modules/indicators"
 
     if step(
@@ -355,7 +401,7 @@ def run_full_profile_modules(root, env, step, skipped):
         [
             sys.executable, "-m", "pytest", "tests/integration",
             "--ignore=tests/integration/test_cross_repo_integration.py",
-            "-v", "--junitxml=integration.xml",
+            "-v", f"--junitxml={backtest_report}",
         ],
         backtest,
         run_env=env,
@@ -366,12 +412,13 @@ def run_full_profile_modules(root, env, step, skipped):
             [
                 sys.executable, "-c",
                 "import sys,xml.etree.ElementTree as E; "
-                "r=E.parse('integration.xml').getroot(); "
+                "r=E.parse(sys.argv[1]).getroot(); "
                 "s=r if r.tag=='testsuite' else r.find('testsuite'); "
                 "n=int(s.get('tests',0)); k=int(s.get('skipped',0)); "
                 "f=int(s.get('failures',0))+int(s.get('errors',0)); "
                 "print(f'tests={n} skipped={k} failures={f}'); "
                 "sys.exit(1 if n==0 or k or f else 0)",
+                str(backtest_report),
             ],
             backtest,
             run_env=env,
@@ -385,7 +432,7 @@ def run_full_profile_modules(root, env, step, skipped):
             sys.executable, "-m", "pytest",
             "tests/integration",
             "tests/infrastructure/test_universe_dataset_persistence.py",
-            "-v", "--junitxml=integration.xml",
+            "-v", f"--junitxml={strategy_report}",
         ],
         strategy,
         run_env=env,
@@ -396,12 +443,13 @@ def run_full_profile_modules(root, env, step, skipped):
             [
                 sys.executable, "-c",
                 "import sys,xml.etree.ElementTree as E; "
-                "r=E.parse('integration.xml').getroot(); "
+                "r=E.parse(sys.argv[1]).getroot(); "
                 "s=r if r.tag=='testsuite' else r.find('testsuite'); "
                 "n=int(s.get('tests',0)); k=int(s.get('skipped',0)); "
                 "f=int(s.get('failures',0))+int(s.get('errors',0)); "
                 "print(f'tests={n} skipped={k} failures={f}'); "
                 "sys.exit(1 if n==0 or k or f else 0)",
+                str(strategy_report),
             ],
             strategy,
             run_env=env,
