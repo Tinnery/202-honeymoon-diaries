@@ -629,7 +629,37 @@ READONLY_ROLE_AUDIT_SQL = """
                 'pg_write_server_files'
             )
               AND pg_has_role(r.oid, w.oid, 'MEMBER')
-        ) AS member_of_privileged_write_role
+        ) AS member_of_privileged_write_role,
+        EXISTS (
+            SELECT 1
+            FROM pg_class c
+            JOIN pg_namespace n ON n.oid = c.relnamespace
+            WHERE n.nspname NOT IN ('pg_catalog', 'information_schema')
+              AND n.nspname NOT LIKE 'pg_toast%'
+              AND n.nspname NOT LIKE 'pg_temp_%'
+              AND c.relkind = 'S'
+              AND has_sequence_privilege(r.oid, c.oid, 'USAGE')
+        ) AS has_sequence_usage_privilege,
+        EXISTS (
+            SELECT 1
+            FROM pg_class c
+            JOIN pg_namespace n ON n.oid = c.relnamespace
+            WHERE n.nspname NOT IN ('pg_catalog', 'information_schema')
+              AND n.nspname NOT LIKE 'pg_toast%'
+              AND n.nspname NOT LIKE 'pg_temp_%'
+              AND c.relkind = 'S'
+              AND has_sequence_privilege(r.oid, c.oid, 'SELECT')
+        ) AS has_sequence_select_privilege,
+        EXISTS (
+            SELECT 1
+            FROM pg_class c
+            JOIN pg_namespace n ON n.oid = c.relnamespace
+            WHERE n.nspname NOT IN ('pg_catalog', 'information_schema')
+              AND n.nspname NOT LIKE 'pg_toast%'
+              AND n.nspname NOT LIKE 'pg_temp_%'
+              AND c.relkind = 'S'
+              AND has_sequence_privilege(r.oid, c.oid, 'UPDATE')
+        ) AS has_sequence_update_privilege
     FROM pg_roles r
     JOIN pg_database d ON d.datname = current_database()
     WHERE r.rolname = current_user
@@ -668,6 +698,13 @@ def verify_readonly_role(connection) -> dict[str, Any]:
         "read_only_role_verified": True,
         "forbidden_privileges": [],
         "audited_privileges": {name: bool(facts.get(name)) for name in forbidden},
+        # Sequence rights are disclosed separately: they do not imply that
+        # table DML or DDL is permitted, and whitelist SELECTs remain valid.
+        "sequence_privileges": {
+            "usage": bool(facts.get("has_sequence_usage_privilege")),
+            "select": bool(facts.get("has_sequence_select_privilege")),
+            "update": bool(facts.get("has_sequence_update_privilege")),
+        },
     }
 
 

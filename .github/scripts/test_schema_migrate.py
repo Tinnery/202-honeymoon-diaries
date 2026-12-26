@@ -80,6 +80,9 @@ def test_verify_readonly_role_rejects_elevated_roles():
                 "can_create_schema_objects": False,
                 "can_write_table_data": True,
                 "member_of_privileged_write_role": False,
+                "has_sequence_usage_privilege": False,
+                "has_sequence_select_privilege": False,
+                "has_sequence_update_privilege": False,
             }
 
     class Connection:
@@ -108,6 +111,9 @@ def test_verify_readonly_role_accepts_select_only_role():
                 "can_create_schema_objects": False,
                 "can_write_table_data": False,
                 "member_of_privileged_write_role": False,
+                "has_sequence_usage_privilege": False,
+                "has_sequence_select_privilege": False,
+                "has_sequence_update_privilege": False,
             }
 
     class Connection:
@@ -119,6 +125,44 @@ def test_verify_readonly_role_accepts_select_only_role():
     assert result["connected_user"] == "nooshare_ro"
     assert result["read_only_role_verified"] is True
     assert result["forbidden_privileges"] == []
+    assert result["sequence_privileges"] == {
+        "usage": False, "select": False, "update": False,
+    }
+    assert "has_sequence_privilege" in migration.READONLY_ROLE_AUDIT_SQL
+
+
+def test_verify_readonly_role_reports_sequence_grants_separately():
+    class Result:
+        def mappings(self):
+            return self
+        def one(self):
+            return {
+                "connected_user": "nooshare_ro",
+                "is_superuser": False,
+                "can_create_database": False,
+                "can_create_role": False,
+                "can_replicate": False,
+                "can_bypassrls": False,
+                "owns_database": False,
+                "can_create_in_database": False,
+                "can_create_schema_objects": False,
+                "can_write_table_data": False,
+                "member_of_privileged_write_role": False,
+                "has_sequence_usage_privilege": True,
+                "has_sequence_select_privilege": True,
+                "has_sequence_update_privilege": True,
+            }
+
+    class Connection:
+        def execute(self, query):
+            return Result()
+
+    result = migration.verify_readonly_role(Connection())
+    assert result["read_only_role_verified"] is True
+    assert result["forbidden_privileges"] == []
+    assert result["sequence_privileges"] == {
+        "usage": True, "select": True, "update": True,
+    }
 
 
 def test_config_overrides_are_scoped(monkeypatch):
