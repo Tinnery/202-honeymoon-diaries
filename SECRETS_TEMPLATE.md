@@ -7,7 +7,7 @@
 | Secret 名称 | 用途 | 被哪些 Workflow 引用 |
 |------------|------|---------------------|
 | `TUNNEL_CONFIG` | stunnel 隧道配置（中继主机 IP + PSK） | db-read, pro-infrastructure, schema-migrate |
-| `PG_CONFIG` | PostgreSQL 配置（用户、数据库名、密码） | db-read, pro-infrastructure, schema-migrate |
+| `PG_CONFIG` | PostgreSQL 配置（基础设施探针与 live migration） | pro-infrastructure, schema-migrate |\n| `NOOSHARE_RO_PG_CONFIG` | 专用 PostgreSQL 只读身份（固定 `nooshare_ro`） | db-read, schema-migrate verify |
 | `RUSTFS_CONFIG` | RustFS 配置（access_key、secret_key、bucket、endpoint） | pro-infrastructure |
 | `DB_READER_REQUEST_PRIVATE_KEY` | 解密只读查询请求的 RSA 私钥 | db-read |
 | `MATRIX_REPO_READ_TOKEN` | 从私有 Matrix 仓库检出源码的 GitHub Token | extended-matrix-dev, nooshare-monorepo-ci, schema-migrate |
@@ -43,6 +43,23 @@
 - `pg_db`: PostgreSQL 数据库名
 - `pg_user`: PostgreSQL 用户名
 - `pg_password`: PostgreSQL 用户密码
+
+### NOOSHARE_RO_PG_CONFIG（只读数据库身份）
+
+此 Secret 与 `PG_CONFIG` 独立，只提供给加密 DB Reader 和 Schema Migration 的只读 verify 操作。账号必须是专用的 `nooshare_ro`，不得使用拥有写入或 DDL 权限的账号。
+
+```json
+{
+  "pg_db": "nooshare",
+  "pg_user": "nooshare_ro",
+  "pg_password": "<read-only-password>"
+}
+```
+
+**字段说明**：
+- `pg_db`: PostgreSQL 数据库名
+- `pg_user`: 固定为 `nooshare_ro`
+- `pg_password`: 专用只读账号密码
 
 ### RUSTFS_CONFIG（对象存储配置）
 
