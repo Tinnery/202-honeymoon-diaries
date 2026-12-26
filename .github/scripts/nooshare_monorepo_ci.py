@@ -16,7 +16,7 @@ SCHEMA = "nooshare.monorepo-ci.request.v2"
 PROFILES = {"unit", "quant-db-integration", "full"}
 REMOTE = "https://github.com/Tinnery/nooshare.git"
 PG_URL = "postgres://postgres:postgres@127.0.0.1:5432/ingestion_test?sslmode=disable"
-PG_ADMIN_URL = "postgres://postgres:postgres@127.0.0.1:5432/postgres?sslmode=disable"
+PG_ADMIN_URL = "postgres://postgres:postgres@127.0.0.1:5432/ingestion_test?sslmode=disable"
 PROJECTS = (
     ("tong", "modules/acquisition/tong/tong-acquisition", ["--extra", "dev"]),
     ("finance", "modules/acquisition/finance", ["--extra", "dev"]),
