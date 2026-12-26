@@ -158,7 +158,6 @@ def test_verify_readonly_role_reports_sequence_grants_separately():
     }
 
 
-def test_config_overrides_are_scoped(monkeypatch):
 def test_config_reads_from_tunnel_and_pg_secrets(monkeypatch):
     """Test that parse_infra_config reads from TUNNEL_CONFIG and PG_CONFIG only."""
     monkeypatch.setenv("TUNNEL_CONFIG", json.dumps({
