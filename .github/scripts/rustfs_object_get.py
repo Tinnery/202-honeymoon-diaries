@@ -112,10 +112,12 @@ def parse_relay_endpoint(value: str) -> tuple[str, int]:
 def load_probe_config() -> dict[str, str]:
     """Load configuration from TUNNEL_CONFIG and RUSTFS_CONFIG secrets.
     
-    This replaces the legacy PROPOSAL secret with two focused secrets:
-    - TUNNEL_CONFIG: contains stunnel_host and stunnel_psk for the CI SNI tunnel
-    - RUSTFS_CONFIG: contains rustfs_access_key, rustfs_secret_key, and optional
-      rustfs_bucket and rustfs_endpoint for RustFS S3 access
+    The two required Secrets are intentionally scoped:
+    - TUNNEL_CONFIG: stunnel_host and stunnel_psk for the CI SNI tunnel
+    - RUSTFS_CONFIG: rustfs_access_key and rustfs_secret_key only
+
+    The approved bucket (ju-data) and local S3 tunnel port (15500) are fixed
+    by this probe; they are not read from RUSTFS_CONFIG.
     """
     # Load TUNNEL_CONFIG
     tunnel_raw = os.environ.get("TUNNEL_CONFIG", "")
