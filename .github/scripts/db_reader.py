@@ -1038,6 +1038,8 @@ def run() -> int:
         spec = decrypt_request(encrypted_request, request_private_key)
 
         phase = "database_config"
+        # Never use the broader PG_CONFIG identity for business-row reads.
+        # The shared parser requires NOOSHARE_RO_PG_CONFIG and pins pg_user to nooshare_ro.
         config = parse_infra_config(read_only=True)
 
         with tempfile.TemporaryDirectory(prefix="101-db-reader-") as temp_dir:
