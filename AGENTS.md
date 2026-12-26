@@ -49,7 +49,7 @@ cd .github/scripts && python -m pytest \\
 
 ## C. 数据库安全
 
-- PostgreSQL 连接配置由 GitHub Environment Secrets 提供：\`TUNNEL_CONFIG\` 包含 stunnel 主机与 PSK；\`PG_CONFIG\` 用于基础设施探针及经授权的 live migration；\`NOOSHARE_RO_PG_CONFIG\` 专供加密 DB Reader 与 Schema verify，必须使用专用 `nooshare_ro` 角色；\`RUSTFS_CONFIG\` 包含 RustFS 访问密钥与端点。不得硬编码凭据，也不得用 `PG_CONFIG` 替代只读读取凭据。
+- PostgreSQL 连接配置由 GitHub Environment Secrets 提供：\`TUNNEL_CONFIG\` 包含 stunnel 主机与 PSK；\`PG_CONFIG\` 用于基础设施探针及经授权的 live migration；\`NOOSHARE_RO_PG_CONFIG\` 专供加密 DB Reader 与 Schema verify，必须使用专用 `nooshare_ro` 角色；\`RUSTFS_CONFIG\` 仅包含 RustFS Access Key 与 Secret Key；对象读取探针固定 bucket `ju-data` 和本地 stunnel 端口 `15500`。不得硬编码凭据，也不得用 `PG_CONFIG` 替代只读读取凭据。
 - 解密只读查询请求的私钥使用独立 Secret \`DB_READER_REQUEST_PRIVATE_KEY\`；它不得提供给迁移或测试脚本。
 - 只读读取路径必须以连接级 \`default_transaction_read_only=on\` 和每个查询事务的 \`SET TRANSACTION READ ONLY\` 为执行边界。角色审计仍拒绝 superuser、建库/建角色、Schema/表写入及提权等不适合该读取路径的能力；**单独拥有 Sequence 的 \`USAGE\` / \`UPDATE\` 权限不再阻断普通白名单 SELECT**，只作为审计事实保留。
 - 不得把"只读查询可用"解释为 \`ci\` 是全局角色级只读账号；Sequence 授权只在非只读事务或写入工作负载下有意义。
