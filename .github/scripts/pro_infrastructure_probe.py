@@ -63,7 +63,7 @@ def parse_infra_config(*, read_only: bool = False) -> dict:
     try:
         tunnel_config = json.loads(tunnel_config_raw)
     except json.JSONDecodeError as exc:
-        raise ValueError("TUNNEL_CONFIG must contain a valid JSON object") from exc
+        raise ValueError("Invalid JSON in TUNNEL_CONFIG") from exc
     if not isinstance(tunnel_config, dict):
         raise ValueError("TUNNEL_CONFIG must be a JSON object")
     for key in ("stunnel_host", "stunnel_psk"):
@@ -79,7 +79,7 @@ def parse_infra_config(*, read_only: bool = False) -> dict:
     try:
         pg_config = json.loads(pg_config_raw)
     except json.JSONDecodeError as exc:
-        raise ValueError(f"{pg_config_name} must contain a valid JSON object") from exc
+        raise ValueError(f"Invalid JSON in {pg_config_name}") from exc
     if not isinstance(pg_config, dict):
         raise ValueError(f"{pg_config_name} must be a JSON object")
 
