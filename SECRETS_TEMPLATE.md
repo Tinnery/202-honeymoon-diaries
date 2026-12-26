@@ -7,8 +7,9 @@
 | Secret 名称 | 用途 | 被哪些 Workflow 引用 |
 |------------|------|---------------------|
 | `TUNNEL_CONFIG` | stunnel 隧道配置（中继主机 IP + PSK） | db-read, pro-infrastructure, schema-migrate |
-| `PG_CONFIG` | PostgreSQL 配置（基础设施探针与 live migration） | pro-infrastructure, schema-migrate |\n| `NOOSHARE_RO_PG_CONFIG` | 专用 PostgreSQL 只读身份（固定 `nooshare_ro`） | db-read, schema-migrate verify |
-| `RUSTFS_CONFIG` | RustFS 配置（access_key、secret_key、bucket、endpoint） | pro-infrastructure |
+| `PG_CONFIG` | PostgreSQL 配置（基础设施探针与 live migration） | pro-infrastructure, schema-migrate |
+| `NOOSHARE_RO_PG_CONFIG` | 专用 PostgreSQL 只读身份（固定 `nooshare_ro`） | db-read, schema-migrate verify |
+| `RUSTFS_CONFIG` | RustFS 凭据（Access Key、Secret Key；bucket 与端点由探针固定） | pro-infrastructure |
 | `DB_READER_REQUEST_PRIVATE_KEY` | 解密只读查询请求的 RSA 私钥 | db-read |
 | `MATRIX_REPO_READ_TOKEN` | 从私有 Matrix 仓库检出源码的 GitHub Token | extended-matrix-dev, nooshare-monorepo-ci, schema-migrate |
 
@@ -66,17 +67,15 @@
 ```json
 {
   "rustfs_access_key": "<access-key>",
-  "rustfs_secret_key": "<secret-key>",
-  "rustfs_bucket": "annual-semi",
-  "rustfs_endpoint": "http://127.0.0.1:9860"
+  "rustfs_secret_key": "<secret-key>"
 }
 ```
 
 **字段说明**：
 - `rustfs_access_key`: RustFS Access Key
 - `rustfs_secret_key`: RustFS Secret Key
-- `rustfs_bucket`: RustFS 目标 bucket
-- `rustfs_endpoint`: RustFS 端点地址（通过 stunnel 隧道访问，故为 127.0.0.1）
+
+当前单对象读取探针固定访问 bucket `ju-data`，通过 stunnel 本地端口 `127.0.0.1:15500` 连接 RustFS，SNI 为 `rustfs.noos.com`。bucket 与 endpoint 不是本脚本读取的 Secret 配置项；不要把其他工作流的 bucket 或端口当成此探针的运行目标。
 
 ### DB_READER_REQUEST_PRIVATE_KEY
 
