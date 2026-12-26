@@ -69,7 +69,8 @@ def test_extra_field_rejected():
 def test_test_env_is_credential_free(profile, monkeypatch):
     for key in ("PROPOSAL", "MATRIX_REPO_READ_TOKEN", "DB_READER_REQUEST_PRIVATE_KEY",
                 "WAREHOUSE_TEST_PG_HOST", "WAREHOUSE_TEST_PG_PORT",
-                "WAREHOUSE_TEST_PG_USER", "WAREHOUSE_TEST_PG_PASSWORD"):
+                "WAREHOUSE_TEST_PG_USER", "WAREHOUSE_TEST_PG_PASSWORD",
+                "PG_HOST", "PG_PORT", "PG_USER", "PG_PASSWORD", "PG_DATABASE", "PG_SSLMODE"):
         monkeypatch.setenv(key, "inherited-shared-value")
     monkeypatch.setenv("INGEST_TEST_DATABASE_URL", "postgres://shared.invalid/shared")
     monkeypatch.setenv("INGEST_FINANCE_TEST_DATABASE_URL", "postgres://shared.invalid/finance")
@@ -79,6 +80,7 @@ def test_test_env_is_credential_free(profile, monkeypatch):
     ))
     if profile == "unit":
         assert "STRATEGY_TEST_DATABASE_DISPOSABLE" not in env
+        assert not any(key in env for key in ("PG_HOST", "PG_PORT", "PG_USER", "PG_PASSWORD", "PG_DATABASE", "PG_SSLMODE"))
         assert "INGEST_TEST_DATABASE_URL" not in env
         assert "INGEST_FINANCE_TEST_DATABASE_URL" not in env
         assert "INGEST_REQUIRE_DB_TESTS" not in env
@@ -89,8 +91,15 @@ def test_test_env_is_credential_free(profile, monkeypatch):
     else:
         if profile == "full":
             assert env["STRATEGY_TEST_DATABASE_DISPOSABLE"] == "1"
+            assert env["PG_HOST"] == "127.0.0.1"
+            assert env["PG_PORT"] == "5432"
+            assert env["PG_USER"] == "postgres"
+            assert env["PG_PASSWORD"] == "postgres"
+            assert env["PG_DATABASE"] == "backtest_ci"
+            assert env["PG_SSLMODE"] == "disable"
         else:
             assert "STRATEGY_TEST_DATABASE_DISPOSABLE" not in env
+            assert not any(key in env for key in ("PG_HOST", "PG_PORT", "PG_USER", "PG_PASSWORD", "PG_DATABASE", "PG_SSLMODE"))
         assert env["INGEST_TEST_DATABASE_URL"] == ci.PG_URL
         assert env["INGEST_LISTING_TEST_ADMIN_DATABASE_URL"] == ci.PG_ADMIN_URL
         assert env["INGEST_FINANCE_TEST_DATABASE_URL"] == ci.FINANCE_PG_URL
@@ -258,11 +267,16 @@ def test_unit_test_env_removes_finance_database_endpoint():
         "INGEST_TEST_DATABASE_URL": "postgres://disposable.invalid/db",
         "INGEST_REQUIRE_DB_TESTS": "1",
         "STRATEGY_TEST_DATABASE_DISPOSABLE": "1",
+        "PG_HOST": "127.0.0.1",
+        "PG_DATABASE": "backtest_ci",
+        "PG_PASSWORD": "postgres",
     })
     assert "INGEST_FINANCE_TEST_DATABASE_URL" not in env
     assert "INGEST_TEST_DATABASE_URL" not in env
     assert "INGEST_REQUIRE_DB_TESTS" not in env
     assert "STRATEGY_TEST_DATABASE_DISPOSABLE" not in env
+    assert "PG_HOST" not in env
+    assert "PG_DATABASE" not in env
 
 
 def test_full_profile_routes_provider_api_contracts_to_disposable_database(
@@ -277,6 +291,12 @@ def test_full_profile_routes_provider_api_contracts_to_disposable_database(
         "DATABASE_URL": "postgresql://postgres:postgres@127.0.0.1:5432/backtest_ci",
         "STRATEGY_REQUIRE_DB": "1",
         "STRATEGY_TEST_DATABASE_DISPOSABLE": "1",
+        "PG_HOST": "127.0.0.1",
+        "PG_PORT": "5432",
+        "PG_USER": "postgres",
+        "PG_PASSWORD": "postgres",
+        "PG_DATABASE": "backtest_ci",
+        "PG_SSLMODE": "disable",
     }
     calls = []
 
@@ -295,6 +315,7 @@ def test_full_profile_routes_provider_api_contracts_to_disposable_database(
     unit = next(x for x in calls if x["name"] == "Strategy unit and contract tests")
     assert "--ignore=tests/contract/test_provider_api.py" in unit["command"]
     assert "STRATEGY_TEST_DATABASE_DISPOSABLE" not in unit["run_env"]
+    assert not any(key in unit["run_env"] for key in ("PG_HOST", "PG_PORT", "PG_USER", "PG_PASSWORD", "PG_DATABASE", "PG_SSLMODE"))
     assert "DATABASE_URL" not in unit["run_env"]
 
     integration = next(x for x in calls if x["name"] == "Strategy-to-Backtest PostgreSQL integration")
@@ -302,6 +323,8 @@ def test_full_profile_routes_provider_api_contracts_to_disposable_database(
     assert integration["run_env"]["DATABASE_URL"].endswith("/backtest_ci")
     assert integration["run_env"]["STRATEGY_REQUIRE_DB"] == "1"
     assert integration["run_env"]["STRATEGY_TEST_DATABASE_DISPOSABLE"] == "1"
+    assert integration["run_env"]["PG_DATABASE"] == "backtest_ci"
+    assert integration["run_env"]["PG_PASSWORD"] == "postgres"
     assert skipped == []
 
 
