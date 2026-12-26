@@ -502,6 +502,50 @@ def live_database_identity(
         engine.dispose()
 
 
+def verify_live_data(connection) -> dict[str, Any]:
+    """Run only the version-controlled aggregate SELECT allowlist in a read-only transaction."""
+    from sqlalchemy import text
+
+    checks: dict[str, Any] = {}
+    for name, query in DATA_AUDIT_QUERIES.items():
+        try:
+            with connection.begin_nested():
+                connection.exec_driver_sql("SET LOCAL statement_timeout = '300000ms'")
+                row = connection.execute(text(query)).mappings().one()
+                values = dict(row)
+                actual = int(values["row_count"])
+                expected = DATA_AUDIT_EXPECTED_ROWS[name]
+                checks[name] = {
+                    **values,
+                    "row_count": actual,
+                    "expected_row_count": expected,
+                    "matches_expected": actual == expected,
+                    "query_status": "passed",
+                }
+        except Exception as exc:
+            checks[name] = {
+                "expected_row_count": DATA_AUDIT_EXPECTED_ROWS[name],
+                "matches_expected": False,
+                "query_status": "failed",
+                "failure_class": type(exc).__name__,
+                "failure_message": str(exc)[:500],
+            }
+    return {
+        "checks": checks,
+        "all_expected_counts_match": all(
+            item["query_status"] == "passed" and item["matches_expected"]
+            for item in checks.values()
+        ),
+        "read_only": True,
+        "query_allowlist_size": len(DATA_AUDIT_QUERIES),
+        "scope_note": (
+            "Exact COUNT(*) for listed relations; intraday_bar is restricted to "
+            "2026-11-23..2026-11-27. Zero rows in finance income_statement/cash_flow "
+            "and tong g4tic_tick tables are known source/producer gaps."
+        ),
+    }
+
+
 def verify_live_migration(connection, monorepo_dir: Path) -> dict[str, Any]:
     """Verify schema, ledger and data through the caller's read-only connection."""
     from alembic.config import Config
