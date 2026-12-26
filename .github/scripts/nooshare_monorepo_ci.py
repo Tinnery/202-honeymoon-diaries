@@ -161,6 +161,7 @@ def test_env(profile):
             "DATABASE_URL": "postgresql://postgres:postgres@127.0.0.1:5432/backtest_ci",
             "BACKTEST_REQUIRE_DB": "1",
             "STRATEGY_REQUIRE_DB": "1",
+            "STRATEGY_TEST_DATABASE_DISPOSABLE": "1",
             "PGHOST": "127.0.0.1",
             "PGPORT": "5432",
             "PGUSER": "postgres",
@@ -191,7 +192,8 @@ def unit_test_env(test_environment):
     env = test_environment.copy()
     for key in (
         "ZSCORE_TEST_DATABASE_URL", "DATABASE_URL", "BACKTEST_REQUIRE_DB",
-        "STRATEGY_REQUIRE_DB", "PGHOST", "PGPORT", "PGUSER", "PGPASSWORD",
+        "STRATEGY_REQUIRE_DB", "STRATEGY_TEST_DATABASE_DISPOSABLE",
+        "PGHOST", "PGPORT", "PGUSER", "PGPASSWORD",
         "WAREHOUSE_TEST_PG_HOST", "WAREHOUSE_TEST_PG_PORT",
         "WAREHOUSE_TEST_PG_USER", "WAREHOUSE_TEST_PG_PASSWORD",
         "INGEST_TEST_DATABASE_URL", "INGEST_LISTING_TEST_ADMIN_DATABASE_URL",
@@ -361,6 +363,7 @@ def run_full_profile_modules(root, env, step, skipped):
             [
                 "uv", "run", "--frozen", "pytest", "tests/", "-v",
                 "--ignore=tests/integration",
+                "--ignore=tests/contract/test_provider_api.py",
             ],
             strategy,
             run_env=unit_env,
@@ -429,6 +432,7 @@ def run_full_profile_modules(root, env, step, skipped):
             sys.executable, "-m", "pytest",
             "tests/integration",
             "tests/infrastructure/test_universe_dataset_persistence.py",
+            "tests/contract/test_provider_api.py",
             "-v", f"--junitxml={strategy_report}",
         ],
         strategy,
