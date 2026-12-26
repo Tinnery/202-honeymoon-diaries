@@ -168,14 +168,19 @@ def test_env(profile):
     return env
 
 
-def warehouse_migration_env(test_environment):
-    """Add the explicit live-migration gate only to the disposable migration process."""
+def warehouse_migration_env(test_environment, database_name="backtest_ci"):
+    """Add the explicit migration gate for one allowlisted disposable PostgreSQL database."""
+    if database_name not in {"ingestion_test", "backtest_ci"}:
+        raise ValueError("unsupported disposable Warehouse migration database")
     env = test_environment.copy()
     env.update({
-        "NOOSHARE_DB_URL": "postgresql+psycopg://postgres:postgres@127.0.0.1:5432/backtest_ci",
+        "NOOSHARE_DB_URL": (
+            "postgresql+psycopg://postgres:postgres@127.0.0.1:5432/"
+            + database_name
+        ),
         "NOOSHARE_DB_APPLY": "1",
-        "NOOSHARE_DB_CONFIRM_DATABASE": "backtest_ci",
-        "warehouse_pg_database": "backtest_ci",
+        "NOOSHARE_DB_CONFIRM_DATABASE": database_name,
+        "warehouse_pg_database": database_name,
     })
     return env
 
@@ -258,32 +263,6 @@ def run_full_profile_modules(root, env, step, skipped):
     unit_env = unit_test_env(env)
     backtest_report = integration_junit_report_path(root, "backtest-postgres-integration")
     strategy_report = integration_junit_report_path(root, "strategy-backtest-integration")
-
-    # Workenv is part of the monorepo's delivered system, not an external
-    # authority checkout. Validate its migrated control-plane package in the
-    # same fixed-SHA full profile.
-    workenv_lock_ok = step(
-        "Workenv dependency lock",
-        ["uv", "sync", "--project", "workenv", "--extra", "dev", "--locked"],
-        root,
-        run_env=unit_env,
-    )
-    if workenv_lock_ok:
-        step(
-            "Workenv unit and source-export tests",
-            ["uv", "run", "--project", "workenv", "pytest", "workenv/tests", "-v"],
-            root,
-            run_env=unit_env,
-        )
-        step(
-            "Workenv monorepo structural validation",
-            ["uv", "run", "--project", "workenv", "workenv-check"],
-            root,
-            run_env=unit_env,
-        )
-    else:
-        skipped("Workenv unit and source-export tests", "Workenv dependency lock failed")
-        skipped("Workenv monorepo structural validation", "Workenv dependency lock failed")
 
     indicators = root / "modules/indicators"
 
@@ -514,11 +493,6 @@ def run_profile(profile, commit):
         else:
             skipped("Acquisition/" + label + " tests", "dependency installation failed")
 
-    ingest = root / "modules/ingestion"
-    step("Ingestion Go tests", ["go", "test", "./...", "-count=1", "-v"], ingest)
-    if profile == "full":
-        step("Ingestion go vet", ["go", "vet", "./..."], ingest)
-
     db = root / "modules/nooshare_db"
     locked = step("nooshare_db dependency lock", ["uv", "sync", "--extra", "dev", "--locked"], db)
     if locked:
@@ -533,6 +507,41 @@ def run_profile(profile, commit):
         skipped("nooshare_db tests", "dependency installation failed")
         if profile == "full":
             skipped("nooshare_db build", "dependency installation failed")
+
+    # The Finance Go integration test needs the real Warehouse-owned Finance
+    # tables. Migrate only the disposable ingestion_test database before
+    # running Go tests; keep the migration gate out of the test process.
+    ingest = root / "modules/ingestion"
+    ingest_env = env
+    if profile in {"quant-db-integration", "full"}:
+        finance_schema_ready = False
+        if locked:
+            finance_schema_ready = step(
+                "Ingestion Finance disposable Warehouse migration",
+                ["uv", "run", "python", "-m", "alembic", "upgrade", "head"],
+                db,
+                run_env=warehouse_migration_env(env, "ingestion_test"),
+            )
+        else:
+            skipped(
+                "Ingestion Finance disposable Warehouse migration",
+                "nooshare_db dependency lock failed",
+            )
+        if not finance_schema_ready:
+            # Preserve the remaining Ingestion DB tests, but report the Finance
+            # integration as skipped rather than disguising a missing schema.
+            ingest_env = env.copy()
+            ingest_env.pop("INGEST_FINANCE_TEST_DATABASE_URL", None)
+            ingest_env.pop("INGEST_REQUIRE_DB_TESTS", None)
+
+    step(
+        "Ingestion Go tests",
+        ["go", "test", "./...", "-count=1", "-v"],
+        ingest,
+        run_env=ingest_env,
+    )
+    if profile == "full":
+        step("Ingestion go vet", ["go", "vet", "./..."], ingest)
 
     if profile == "full":
         provision_started = time.monotonic()

@@ -125,7 +125,17 @@ def test_full_profile_keeps_database_apply_gate_scoped_to_migrations(monkeypatch
     assert migration_env["NOOSHARE_DB_APPLY"] == "1"
     assert migration_env["NOOSHARE_DB_CONFIRM_DATABASE"] == "backtest_ci"
     assert migration_env["warehouse_pg_database"] == "backtest_ci"
+    finance_migration_env = ci.warehouse_migration_env(env, "ingestion_test")
+    assert finance_migration_env["NOOSHARE_DB_URL"].endswith("/ingestion_test")
+    assert finance_migration_env["NOOSHARE_DB_CONFIRM_DATABASE"] == "ingestion_test"
+    assert finance_migration_env["warehouse_pg_database"] == "ingestion_test"
+    with pytest.raises(ValueError, match="unsupported disposable"):
+        ci.warehouse_migration_env(env, "nooshare")
     assert not any(key in migration_env for key in (
+        "PROPOSAL", "TUNNEL_CONFIG", "PG_CONFIG", "MATRIX_REPO_READ_TOKEN",
+        "RUSTFS_ACCESS_KEY", "RUSTFS_SECRET_KEY",
+    ))
+    assert not any(key in finance_migration_env for key in (
         "PROPOSAL", "TUNNEL_CONFIG", "PG_CONFIG", "MATRIX_REPO_READ_TOKEN",
         "RUSTFS_ACCESS_KEY", "RUSTFS_SECRET_KEY",
     ))
