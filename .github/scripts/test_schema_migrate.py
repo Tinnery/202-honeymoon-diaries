@@ -329,3 +329,36 @@ def test_data_audit_reports_exact_counts_and_documented_gaps(monkeypatch):
     assert "finance.income_statement" in result["checks"]
     assert result["checks"]["finance.income_statement"]["row_count"] == 0
     assert result["checks"]["finance.cash_flow"]["row_count"] == 0
+
+def test_live_identity_helper_reads_from_existing_connection(monkeypatch):
+    class Result:
+        def mappings(self):
+            return self
+        def one(self):
+            return {
+                "database_name": "nooshare",
+                "connected_user": "nooshare",
+                "server_version": "18.1",
+                "database_size_bytes": 12345,
+            }
+
+    class Connection:
+        def __init__(self):
+            self.queries = []
+        def execute(self, query):
+            self.queries.append(str(query))
+            return Result()
+
+    connection = Connection()
+    result = migration.live_database_identity_on_connection(
+        connection, "nooshare", "nooshare"
+    )
+    assert result == {
+        "database_name": "nooshare",
+        "connected_user": "nooshare",
+        "server_version": "18.1",
+        "database_size_bytes": 12345,
+        "read_only_verification": True,
+    }
+    assert len(connection.queries) == 1
+    assert connection.queries[0].lstrip().upper().startswith("SELECT")
