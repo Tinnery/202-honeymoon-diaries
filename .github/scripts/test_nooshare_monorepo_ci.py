@@ -88,7 +88,8 @@ def test_test_env_is_credential_free(profile, monkeypatch):
     else:
         assert env["INGEST_TEST_DATABASE_URL"] == ci.PG_URL
         assert env["INGEST_LISTING_TEST_ADMIN_DATABASE_URL"] == ci.PG_ADMIN_URL
-        assert env["INGEST_FINANCE_TEST_DATABASE_URL"] == ci.PG_URL
+        assert env["INGEST_FINANCE_TEST_DATABASE_URL"] == ci.FINANCE_PG_URL
+        assert env["INGEST_FINANCE_TEST_DATABASE_URL"] != env["INGEST_TEST_DATABASE_URL"]
         assert env["INGEST_REQUIRE_DB_TESTS"] == "1"
         assert env["WAREHOUSE_TEST_PG_HOST"] == "127.0.0.1"
         assert env["WAREHOUSE_TEST_PG_PORT"] == "5432"
@@ -125,10 +126,12 @@ def test_full_profile_keeps_database_apply_gate_scoped_to_migrations(monkeypatch
     assert migration_env["NOOSHARE_DB_APPLY"] == "1"
     assert migration_env["NOOSHARE_DB_CONFIRM_DATABASE"] == "backtest_ci"
     assert migration_env["warehouse_pg_database"] == "backtest_ci"
-    finance_migration_env = ci.warehouse_migration_env(env, "ingestion_test")
-    assert finance_migration_env["NOOSHARE_DB_URL"].endswith("/ingestion_test")
-    assert finance_migration_env["NOOSHARE_DB_CONFIRM_DATABASE"] == "ingestion_test"
-    assert finance_migration_env["warehouse_pg_database"] == "ingestion_test"
+    finance_migration_env = ci.warehouse_migration_env(env, "ingestion_finance_test")
+    assert finance_migration_env["NOOSHARE_DB_URL"].endswith("/ingestion_finance_test")
+    assert finance_migration_env["NOOSHARE_DB_CONFIRM_DATABASE"] == "ingestion_finance_test"
+    assert finance_migration_env["warehouse_pg_database"] == "ingestion_finance_test"
+    with pytest.raises(ValueError, match="unsupported disposable"):
+        ci.warehouse_migration_env(env, "ingestion_test")
     with pytest.raises(ValueError, match="unsupported disposable"):
         ci.warehouse_migration_env(env, "nooshare")
     assert not any(key in migration_env for key in (
@@ -139,6 +142,31 @@ def test_full_profile_keeps_database_apply_gate_scoped_to_migrations(monkeypatch
         "PROPOSAL", "TUNNEL_CONFIG", "PG_CONFIG", "MATRIX_REPO_READ_TOKEN",
         "RUSTFS_ACCESS_KEY", "RUSTFS_SECRET_KEY",
     ))
+
+def test_ensure_disposable_database_creates_only_allowlisted_databases():
+    calls = []
+
+    class QueryResult:
+        def fetchone(self):
+            return None
+
+    class Connection:
+        def execute(self, query, params=None):
+            calls.append((query, params))
+            if query.startswith("SELECT 1 FROM pg_database"):
+                assert params == ("ingestion_finance_test",)
+                return QueryResult()
+            return QueryResult()
+
+    ci.ensure_disposable_database(Connection(), "ingestion_finance_test")
+    assert calls == [
+        ("SELECT 1 FROM pg_database WHERE datname = %s", ("ingestion_finance_test",)),
+        ('CREATE DATABASE "ingestion_finance_test"', None),
+    ]
+
+    with pytest.raises(ValueError, match="unsupported disposable"):
+        ci.ensure_disposable_database(Connection(), "nooshare")
+
 
 def test_unknown_profile_rejected():
     with pytest.raises(ValueError):

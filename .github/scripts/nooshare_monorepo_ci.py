@@ -16,6 +16,7 @@ SCHEMA = "nooshare.monorepo-ci.request.v2"
 PROFILES = {"unit", "quant-db-integration", "full"}
 REMOTE = "https://github.com/Tinnery/nooshare.git"
 PG_URL = "postgres://postgres:postgres@127.0.0.1:5432/ingestion_test?sslmode=disable"
+FINANCE_PG_URL = "postgres://postgres:postgres@127.0.0.1:5432/ingestion_finance_test?sslmode=disable"
 PG_ADMIN_URL = "postgres://postgres:postgres@127.0.0.1:5432/postgres?sslmode=disable"
 PROJECTS = (
     ("tong", "modules/acquisition/tong/tong-acquisition", ["--extra", "dev"]),
@@ -147,7 +148,7 @@ def test_env(profile):
         env.update({
             "INGEST_TEST_DATABASE_URL": PG_URL,
             "INGEST_LISTING_TEST_ADMIN_DATABASE_URL": PG_ADMIN_URL,
-            "INGEST_FINANCE_TEST_DATABASE_URL": PG_URL,
+            "INGEST_FINANCE_TEST_DATABASE_URL": FINANCE_PG_URL,
             "INGEST_REQUIRE_DB_TESTS": "1",
             "WAREHOUSE_TEST_PG_HOST": "127.0.0.1",
             "WAREHOUSE_TEST_PG_PORT": "5432",
@@ -170,7 +171,7 @@ def test_env(profile):
 
 def warehouse_migration_env(test_environment, database_name="backtest_ci"):
     """Add the explicit migration gate for one allowlisted disposable PostgreSQL database."""
-    if database_name not in {"ingestion_test", "backtest_ci"}:
+    if database_name not in {"ingestion_finance_test", "backtest_ci"}:
         raise ValueError("unsupported disposable Warehouse migration database")
     env = test_environment.copy()
     env.update({
@@ -226,6 +227,31 @@ def counts(command, output):
     return totals
 
 
+ALLOWED_DISPOSABLE_DATABASES = frozenset({
+    "ingestion_finance_test", "indicators_ci", "backtest_ci",
+})
+
+
+def ensure_disposable_database(connection, database_name: str) -> None:
+    """Create one allowlisted database on the current ephemeral PostgreSQL service."""
+    if database_name not in ALLOWED_DISPOSABLE_DATABASES:
+        raise ValueError("unsupported disposable database")
+    exists = connection.execute(
+        "SELECT 1 FROM pg_database WHERE datname = %s", (database_name,)
+    ).fetchone()
+    if exists is None:
+        # The strict allowlist above makes this identifier interpolation safe.
+        connection.execute(f'CREATE DATABASE "{database_name}"')
+
+
+def prepare_ingestion_finance_database() -> None:
+    """Create the isolated database that receives Warehouse migrations for Finance tests."""
+    import psycopg
+
+    with psycopg.connect(PG_ADMIN_URL, autocommit=True) as connection:
+        ensure_disposable_database(connection, "ingestion_finance_test")
+
+
 def prepare_full_profile_databases() -> None:
     """Create only the two named databases on this job's disposable PostgreSQL service."""
     import psycopg
@@ -233,13 +259,7 @@ def prepare_full_profile_databases() -> None:
 
     with psycopg.connect(PG_ADMIN_URL, autocommit=True) as connection:
         for name in ("indicators_ci", "backtest_ci"):
-            exists = connection.execute(
-                "SELECT 1 FROM pg_database WHERE datname = %s", (name,)
-            ).fetchone()
-            if exists is None:
-                connection.execute(
-                    sql.SQL("CREATE DATABASE {}").format(sql.Identifier(name))
-                )
+            ensure_disposable_database(connection, name)
 
 
 
@@ -508,24 +528,55 @@ def run_profile(profile, commit):
         if profile == "full":
             skipped("nooshare_db build", "dependency installation failed")
 
-    # The Finance Go integration test needs the real Warehouse-owned Finance
-    # tables. Migrate only the disposable ingestion_test database before
-    # running Go tests; keep the migration gate out of the test process.
+    # Finance integration needs Warehouse-owned Finance tables, but the
+    # general Ingestion DB intentionally remains unmigrated: JU no-bootstrap
+    # tests and market producer fixtures rely on an isolated clean database.
     ingest = root / "modules/ingestion"
     ingest_env = env
     if profile in {"quant-db-integration", "full"}:
-        finance_schema_ready = False
+        finance_database_ready = False
         if locked:
+            provision_started = time.monotonic()
+            try:
+                prepare_ingestion_finance_database()
+                rows.append({
+                    "name": "Provision isolated Ingestion Finance database",
+                    "status": "passed", "exit_code": 0,
+                    "seconds": round(time.monotonic() - provision_started, 2),
+                    "passed": 0, "skipped": 0, "failed": 0,
+                })
+                print("\\n=== Provision isolated Ingestion Finance database: passed ===")
+                finance_database_ready = True
+            except Exception as exc:  # noqa: BLE001 - surfaced as a failed setup stage
+                rows.append({
+                    "name": "Provision isolated Ingestion Finance database",
+                    "status": "failed", "exit_code": 1,
+                    "seconds": round(time.monotonic() - provision_started, 2),
+                    "passed": 0, "skipped": 0, "failed": 1,
+                })
+                private_failures.append({
+                    "name": "Provision isolated Ingestion Finance database",
+                    "command": ["psycopg", "CREATE DATABASE ingestion_finance_test"],
+                    "exit_code": 1, "stdout": "", "stderr": repr(exc),
+                })
+        else:
+            skipped(
+                "Provision isolated Ingestion Finance database",
+                "nooshare_db dependency lock failed",
+            )
+
+        finance_schema_ready = False
+        if locked and finance_database_ready:
             finance_schema_ready = step(
                 "Ingestion Finance disposable Warehouse migration",
                 ["uv", "run", "python", "-m", "alembic", "upgrade", "head"],
                 db,
-                run_env=warehouse_migration_env(env, "ingestion_test"),
+                run_env=warehouse_migration_env(env, "ingestion_finance_test"),
             )
         else:
             skipped(
                 "Ingestion Finance disposable Warehouse migration",
-                "nooshare_db dependency lock failed",
+                "nooshare_db dependency lock or isolated database provisioning failed",
             )
         if not finance_schema_ready:
             # Preserve the remaining Ingestion DB tests, but report the Finance
