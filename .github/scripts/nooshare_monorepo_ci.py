@@ -141,6 +141,8 @@ def test_env(profile):
         "ZSCORE_TEST_DATABASE_URL", "NOOSHARE_DB_URL", "NOOSHARE_DB_APPLY",
         "NOOSHARE_DB_CONFIRM_DATABASE", "warehouse_pg_database",
         "DATABASE_URL", "BACKTEST_REQUIRE_DB", "STRATEGY_REQUIRE_DB",
+        "STRATEGY_TEST_DATABASE_DISPOSABLE",
+        "PG_HOST", "PG_PORT", "PG_USER", "PG_PASSWORD", "PG_DATABASE", "PG_SSLMODE",
         "PGHOST", "PGPORT", "PGUSER", "PGPASSWORD",
     ):
         env.pop(key, None)
@@ -162,6 +164,14 @@ def test_env(profile):
             "BACKTEST_REQUIRE_DB": "1",
             "STRATEGY_REQUIRE_DB": "1",
             "STRATEGY_TEST_DATABASE_DISPOSABLE": "1",
+            # The Strategy Provider API still uses its module-local PG_* config.
+            # Bind that adapter to the same allowlisted disposable DB as DATABASE_URL.
+            "PG_HOST": "127.0.0.1",
+            "PG_PORT": "5432",
+            "PG_USER": "postgres",
+            "PG_PASSWORD": "postgres",
+            "PG_DATABASE": "backtest_ci",
+            "PG_SSLMODE": "disable",
             "PGHOST": "127.0.0.1",
             "PGPORT": "5432",
             "PGUSER": "postgres",
@@ -193,6 +203,7 @@ def unit_test_env(test_environment):
     for key in (
         "ZSCORE_TEST_DATABASE_URL", "DATABASE_URL", "BACKTEST_REQUIRE_DB",
         "STRATEGY_REQUIRE_DB", "STRATEGY_TEST_DATABASE_DISPOSABLE",
+        "PG_HOST", "PG_PORT", "PG_USER", "PG_PASSWORD", "PG_DATABASE", "PG_SSLMODE",
         "PGHOST", "PGPORT", "PGUSER", "PGPASSWORD",
         "WAREHOUSE_TEST_PG_HOST", "WAREHOUSE_TEST_PG_PORT",
         "WAREHOUSE_TEST_PG_USER", "WAREHOUSE_TEST_PG_PASSWORD",
