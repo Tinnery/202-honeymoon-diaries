@@ -141,7 +141,7 @@ jobs:
         env:
           PROPOSAL: ${{ secrets.PROPOSAL }}
           TUNNEL_CONFIG: ${{ secrets.TUNNEL_CONFIG }}
-          PG_CONFIG: ${{ secrets.PG_CONFIG }}
+          NOOSHARE_RO_PG_CONFIG: ${{ secrets.NOOSHARE_RO_PG_CONFIG }}
           OPERATION: ${{ steps.request.outputs.operation }}
           TARGET_DATABASE: ${{ steps.request.outputs.target_database }}
           CONFIRM_DATABASE: ${{ steps.request.outputs.confirm_database }}
