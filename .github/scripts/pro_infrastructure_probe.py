@@ -49,44 +49,50 @@ QUERY_LOCK_TIMEOUT = "5s"
 # Configuration
 # ---------------------------------------------------------------------------
 
-def parse_infra_config() -> dict:
-    """Load configuration from TUNNEL_CONFIG and PG_CONFIG secrets.
-    
-    Reads two independent JSON secrets:
-    - TUNNEL_CONFIG: stunnel_host, stunnel_psk (tunnel configuration)
-    - PG_CONFIG: pg_user, pg_db, pg_password (PostgreSQL credentials)
+def parse_infra_config(*, read_only: bool = False) -> dict:
+    """Load tunnel and PostgreSQL credentials from purpose-specific Secrets.
+
+    Live infrastructure probes use PG_CONFIG. Encrypted database reads use
+    NOOSHARE_RO_PG_CONFIG, which is pinned to the dedicated nooshare_ro role.
     """
     config: dict[str, str] = {}
 
-    # TUNNEL_CONFIG: tunnel configuration
     tunnel_config_raw = os.environ.get("TUNNEL_CONFIG", "")
     if not tunnel_config_raw:
         raise ValueError("TUNNEL_CONFIG secret is required")
     try:
         tunnel_config = json.loads(tunnel_config_raw)
-    except json.JSONDecodeError as e:
-        raise ValueError(f"Invalid JSON in TUNNEL_CONFIG: {e}")
+    except json.JSONDecodeError as exc:
+        raise ValueError("TUNNEL_CONFIG must contain a valid JSON object") from exc
     if not isinstance(tunnel_config, dict):
         raise ValueError("TUNNEL_CONFIG must be a JSON object")
     for key in ("stunnel_host", "stunnel_psk"):
-        if key not in tunnel_config or not tunnel_config[key]:
+        value = tunnel_config.get(key)
+        if not isinstance(value, str) or not value.strip():
             raise ValueError(f"TUNNEL_CONFIG missing required field: {key}")
-        config[key] = tunnel_config[key]
+        config[key] = value
 
-    # PG_CONFIG: PostgreSQL credentials
-    pg_config_raw = os.environ.get("PG_CONFIG", "")
+    pg_config_name = "NOOSHARE_RO_PG_CONFIG" if read_only else "PG_CONFIG"
+    pg_config_raw = os.environ.get(pg_config_name, "")
     if not pg_config_raw:
-        raise ValueError("PG_CONFIG secret is required")
+        raise ValueError(f"{pg_config_name} secret is required")
     try:
         pg_config = json.loads(pg_config_raw)
-    except json.JSONDecodeError as e:
-        raise ValueError(f"Invalid JSON in PG_CONFIG: {e}")
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"{pg_config_name} must contain a valid JSON object") from exc
     if not isinstance(pg_config, dict):
-        raise ValueError("PG_CONFIG must be a JSON object")
+        raise ValueError(f"{pg_config_name} must be a JSON object")
+
     for key in ("pg_user", "pg_db", "pg_password"):
-        if key not in pg_config or not pg_config[key]:
-            raise ValueError(f"PG_CONFIG missing required field: {key}")
-        config[key] = pg_config[key]
+        value = pg_config.get(key)
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError(f"{pg_config_name} missing required field: {key}")
+        config[key] = value
+
+    if read_only and config["pg_user"] != "nooshare_ro":
+        raise ValueError(
+            "NOOSHARE_RO_PG_CONFIG.pg_user must be the dedicated nooshare_ro role"
+        )
 
     return config
 
