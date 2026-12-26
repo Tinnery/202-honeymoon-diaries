@@ -44,13 +44,13 @@ def test_schema_migration_workflow_has_safe_defaults_and_explicit_live_gate():
     assert dry_run["env"]["APPLY_LIVE_DDL"] == "false"
     assert "127.0.0.1:5432/nooshare" in dry_run["env"]["DRY_RUN_DATABASE_URL"]
     assert "secrets." not in dry_run["env"]["DRY_RUN_DATABASE_URL"]
-    assert "secrets.PROPOSAL" in live["env"]["PROPOSAL"]
+    assert "PROPOSAL" not in live["env"]
     assert "secrets.TUNNEL_CONFIG" in live["env"]["TUNNEL_CONFIG"]
     assert "secrets.PG_CONFIG" in live["env"]["PG_CONFIG"]
     assert live["env"]["DRY_RUN"] == "false"
     assert live["env"]["APPLY_LIVE_DDL"] == "true"
     assert "127.0.0.1:5432" not in str(live.get("env", {}))
-    assert "secrets.PROPOSAL" in verify["env"]["PROPOSAL"]
+    assert "PROPOSAL" not in verify["env"]
     assert "secrets.TUNNEL_CONFIG" in verify["env"]["TUNNEL_CONFIG"]
     assert "secrets.NOOSHARE_RO_PG_CONFIG" in verify["env"]["NOOSHARE_RO_PG_CONFIG"]
     assert "PG_CONFIG" not in verify["env"]
