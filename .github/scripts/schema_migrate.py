@@ -130,18 +130,37 @@ def parse_json_env(name: str) -> dict[str, Any]:
     return value
 
 
-def parse_infra_config() -> dict[str, Any]:
+def parse_infra_config(*, read_only: bool = False) -> dict[str, Any]:
     config = parse_json_env("PROPOSAL")
-    for secret_name, allowed_keys in (
-        ("TUNNEL_CONFIG", ("stunnel_host", "stunnel_psk")),
-        ("PG_CONFIG", ("pg_user", "pg_db", "pg_password")),
-    ):
-        override = parse_json_env(secret_name)
-        for key in allowed_keys:
+    pg_config_name = "NOOSHARE_RO_PG_CONFIG" if read_only else "PG_CONFIG"
+    if read_only:
+        read_config = parse_json_env(pg_config_name)
+        required = {"pg_db", "pg_user", "pg_password"}
+        if not required.issubset(read_config):
+            raise ValueError(
+                "NOOSHARE_RO_PG_CONFIG must define pg_db, pg_user and pg_password"
+            )
+        if read_config["pg_user"] != "nooshare_ro":
+            raise ValueError(
+                "NOOSHARE_RO_PG_CONFIG.pg_user must be the dedicated nooshare_ro role"
+            )
+        for key in required:
+            config[key] = read_config[key]
+    else:
+        override = parse_json_env(pg_config_name)
+        for key in ("pg_user", "pg_db", "pg_password"):
             if key in override:
                 config[key] = override[key]
+
+    tunnel_override = parse_json_env("TUNNEL_CONFIG")
+    for key in ("stunnel_host", "stunnel_psk"):
+        if key in tunnel_override:
+            config[key] = tunnel_override[key]
+
     if not isinstance(config.get("pg_db"), str) or not config["pg_db"]:
-        raise ValueError("PG_CONFIG must define a non-empty pg_db")
+        raise ValueError(
+            f"{pg_config_name} must define a non-empty pg_db"
+        )
     return config
 
 
@@ -567,6 +586,128 @@ def verify_live_data(connection) -> dict[str, Any]:
     }
 
 
+READONLY_ROLE_AUDIT_SQL = """
+    SELECT
+        current_user AS connected_user,
+        r.rolsuper AS is_superuser,
+        r.rolcreatedb AS can_create_database,
+        r.rolcreaterole AS can_create_role,
+        r.rolreplication AS can_replicate,
+        r.rolbypassrls AS can_bypass_rls,
+        d.datdba = r.oid AS owns_database,
+        has_database_privilege(r.oid, d.oid, 'CREATE') AS can_create_in_database,
+        EXISTS (
+            SELECT 1 FROM pg_namespace n
+            WHERE n.nspname NOT IN ('pg_catalog', 'information_schema')
+              AND n.nspname NOT LIKE 'pg_toast%'
+              AND n.nspname NOT LIKE 'pg_temp_%'
+              AND (n.nspowner = r.oid
+                   OR has_schema_privilege(r.oid, n.oid, 'CREATE'))
+        ) AS can_create_schema_objects,
+        EXISTS (
+            SELECT 1
+            FROM pg_class c
+            JOIN pg_namespace n ON n.oid = c.relnamespace
+            WHERE n.nspname NOT IN ('pg_catalog', 'information_schema')
+              AND n.nspname NOT LIKE 'pg_toast%'
+              AND n.nspname NOT LIKE 'pg_temp_%'
+              AND c.relkind IN ('r', 'p', 'v', 'm', 'f')
+              AND (
+                  c.relowner = r.oid
+                  OR has_table_privilege(r.oid, c.oid, 'INSERT')
+                  OR has_table_privilege(r.oid, c.oid, 'UPDATE')
+                  OR has_table_privilege(r.oid, c.oid, 'DELETE')
+                  OR has_table_privilege(r.oid, c.oid, 'TRUNCATE')
+                  OR has_table_privilege(r.oid, c.oid, 'REFERENCES')
+                  OR has_table_privilege(r.oid, c.oid, 'TRIGGER')
+              )
+        ) AS can_write_table_data,
+        EXISTS (
+            SELECT 1 FROM pg_roles w
+            WHERE w.rolname IN (
+                'pg_write_all_data', 'pg_execute_server_program',
+                'pg_write_server_files'
+            )
+              AND pg_has_role(r.oid, w.oid, 'MEMBER')
+        ) AS member_of_privileged_write_role,
+        EXISTS (
+            SELECT 1
+            FROM pg_class c
+            JOIN pg_namespace n ON n.oid = c.relnamespace
+            WHERE n.nspname NOT IN ('pg_catalog', 'information_schema')
+              AND n.nspname NOT LIKE 'pg_toast%'
+              AND n.nspname NOT LIKE 'pg_temp_%'
+              AND c.relkind = 'S'
+              AND has_sequence_privilege(r.oid, c.oid, 'USAGE')
+        ) AS has_sequence_usage_privilege,
+        EXISTS (
+            SELECT 1
+            FROM pg_class c
+            JOIN pg_namespace n ON n.oid = c.relnamespace
+            WHERE n.nspname NOT IN ('pg_catalog', 'information_schema')
+              AND n.nspname NOT LIKE 'pg_toast%'
+              AND n.nspname NOT LIKE 'pg_temp_%'
+              AND c.relkind = 'S'
+              AND has_sequence_privilege(r.oid, c.oid, 'SELECT')
+        ) AS has_sequence_select_privilege,
+        EXISTS (
+            SELECT 1
+            FROM pg_class c
+            JOIN pg_namespace n ON n.oid = c.relnamespace
+            WHERE n.nspname NOT IN ('pg_catalog', 'information_schema')
+              AND n.nspname NOT LIKE 'pg_toast%'
+              AND n.nspname NOT LIKE 'pg_temp_%'
+              AND c.relkind = 'S'
+              AND has_sequence_privilege(r.oid, c.oid, 'UPDATE')
+        ) AS has_sequence_update_privilege
+    FROM pg_roles r
+    JOIN pg_database d ON d.datname = current_database()
+    WHERE r.rolname = current_user
+"""
+
+
+def verify_readonly_role(connection) -> dict[str, Any]:
+    """Require the dedicated nooshare_ro identity to remain least-privilege."""
+    from sqlalchemy import text
+
+    facts = dict(
+        connection.execute(text(READONLY_ROLE_AUDIT_SQL)).mappings().one()
+    )
+    if facts.get("connected_user") != "nooshare_ro":
+        raise RuntimeError("read-only verification did not connect as nooshare_ro")
+    forbidden = (
+        "is_superuser",
+        "can_create_database",
+        "can_create_role",
+        "can_replicate",
+        "can_bypass_rls",
+        "owns_database",
+        "can_create_in_database",
+        "can_create_schema_objects",
+        "can_write_table_data",
+        "member_of_privileged_write_role",
+    )
+    elevated = [name for name in forbidden if bool(facts.get(name))]
+    if elevated:
+        raise RuntimeError(
+            "nooshare_ro has privileges incompatible with read-only verification: "
+            + ", ".join(elevated)
+        )
+    return {
+        "connected_user": facts["connected_user"],
+        "read_only_role_verified": True,
+        "forbidden_privileges": [],
+        "audited_privileges": {name: bool(facts.get(name)) for name in forbidden},
+        # Sequence rights are disclosed separately: they do not imply that
+        # table DML or DDL is permitted, and whitelist SELECTs remain valid.
+        "sequence_privileges": {
+            "usage": bool(facts.get("has_sequence_usage_privilege")),
+            "select": bool(facts.get("has_sequence_select_privilege")),
+            "update": bool(facts.get("has_sequence_update_privilege")),
+        },
+    }
+
+
 def verify_live_migration(connection, monorepo_dir: Path) -> dict[str, Any]:
     """Verify schema, ledger and data through the caller's read-only connection."""
     from alembic.config import Config
@@ -646,7 +787,7 @@ def main() -> None:
         raise SystemExit(str(exc)) from None
 
     private_key = os.environ.get("DIAGNOSTICS_PUBLIC_KEY_B64", "")
-    config = parse_infra_config()
+    config = parse_infra_config(read_only=(operation == "verify"))
     target_db = os.environ.get("TARGET_DATABASE", "")
     confirm_db = os.environ.get("CONFIRM_DATABASE", "")
     validate_target_database(target_db, confirm_db, str(config["pg_db"]))
@@ -699,6 +840,7 @@ def main() -> None:
                             connection.exec_driver_sql(
                                 "SET LOCAL statement_timeout = '300000ms'"
                             )
+                            result["readonly_role"] = verify_readonly_role(connection)
                             result["identity"] = live_database_identity_on_connection(
                                 connection, target_db, config["pg_user"]
                             )

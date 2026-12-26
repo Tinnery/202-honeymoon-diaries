@@ -52,7 +52,8 @@ def test_schema_migration_workflow_has_safe_defaults_and_explicit_live_gate():
     assert "127.0.0.1:5432" not in str(live.get("env", {}))
     assert "secrets.PROPOSAL" in verify["env"]["PROPOSAL"]
     assert "secrets.TUNNEL_CONFIG" in verify["env"]["TUNNEL_CONFIG"]
-    assert "secrets.PG_CONFIG" in verify["env"]["PG_CONFIG"]
+    assert "secrets.NOOSHARE_RO_PG_CONFIG" in verify["env"]["NOOSHARE_RO_PG_CONFIG"]
+    assert "PG_CONFIG" not in verify["env"]
     assert verify["env"]["OPERATION"] == "${{ steps.request.outputs.operation }}"
     assert verify["env"]["DRY_RUN"] == "false"
     assert verify["env"]["APPLY_LIVE_DDL"] == "false"
