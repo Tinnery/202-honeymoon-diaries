@@ -873,6 +873,44 @@ def test_failure_diagnostics_include_phase_sqlstate_and_callsite_without_excepti
     assert "password" not in serialized
 
 
+def test_readonly_role_failure_diagnostics_include_only_allowlisted_permission_flags():
+    facts = _readonly_role_facts()
+    facts["can_write_table_data"] = True
+    facts["member_of_privileged_write_role"] = True
+
+    with pytest.raises(RequestError) as caught:
+        validate_readonly_role_facts(facts)
+
+    diagnostics = _safe_failure_diagnostics("readonly_role_audit", caught.value)
+    assert diagnostics["diagnostic_code"] == "readonly_role_privileges"
+    assert diagnostics["blocking_flags"] == [
+        "can_write_table_data",
+        "member_of_privileged_write_role",
+    ]
+    serialized = json.dumps(diagnostics)
+    assert "PROPOSAL" not in serialized
+    assert "password" not in serialized
+    assert "role_name" not in serialized
+    assert "host" not in serialized
+
+
+def test_readonly_role_failure_diagnostics_drop_unrecognized_metadata():
+    error = RequestError("unsafe diagnostic metadata")
+    error.diagnostic_code = "readonly_role_privileges"
+    error.blocking_flags = (
+        "can_create_schema_objects",
+        "password=secret",
+        "host=db.internal",
+        123,
+    )
+
+    diagnostics = _safe_failure_diagnostics("readonly_role_audit", error)
+    assert diagnostics["blocking_flags"] == ["can_create_schema_objects"]
+    serialized = json.dumps(diagnostics)
+    assert "secret" not in serialized
+    assert "db.internal" not in serialized
+
+
 def test_failure_diagnostics_reject_non_sqlstate_values():
     class UnsafeSqlstateError(Exception):
         sqlstate = "password=secret"
