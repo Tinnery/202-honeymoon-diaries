@@ -59,25 +59,55 @@ def test_parse_relay_endpoint_defaults_to_ci_router_port():
     )
 
 
-def test_load_probe_config_requires_rustfs_fields_without_leaking_values(monkeypatch, capsys):
-    secret_value = "do-not-print-this-secret"
+def test_load_probe_config_requires_rustfs_config_secret(monkeypatch, capsys):
+    """Missing RUSTFS_CONFIG secret should fail with a non-leaking error."""
+    tunnel_secret = "do-not-print-this-tunnel-secret"
     monkeypatch.setenv(
-        "PROPOSAL",
+        "TUNNEL_CONFIG",
         json.dumps(
             {
                 "stunnel_host": "relay.example.net",
-                "stunnel_psk": secret_value,
-                "pg_password": "postgres-secret",
+                "stunnel_psk": tunnel_secret,
+            }
+        ),
+    )
+    # RUSTFS_CONFIG not set - should fail immediately
+    with pytest.raises(probe.ProbeError) as error:
+        probe.load_probe_config()
+    assert "rustfs_config_secret_missing" in str(error.value)
+    assert tunnel_secret not in str(error.value)
+    assert tunnel_secret not in capsys.readouterr().out
+
+
+def test_load_probe_config_requires_rustfs_fields_without_leaking_values(monkeypatch, capsys):
+    """RUSTFS_CONFIG present but missing required fields should fail without leaking secrets."""
+    tunnel_secret = "do-not-print-this-tunnel-secret"
+    rustfs_secret = "do-not-print-this-rustfs-secret"
+    monkeypatch.setenv(
+        "TUNNEL_CONFIG",
+        json.dumps(
+            {
+                "stunnel_host": "relay.example.net",
+                "stunnel_psk": tunnel_secret,
+            }
+        ),
+    )
+    monkeypatch.setenv(
+        "RUSTFS_CONFIG",
+        json.dumps(
+            {
+                "rustfs_access_key": rustfs_secret,
+                # missing rustfs_secret_key and rustfs_bucket
             }
         ),
     )
     with pytest.raises(probe.ProbeError) as error:
         probe.load_probe_config()
-    assert "rustfs_access_key" in str(error.value)
-    assert "rustfs_secret_key" in str(error.value)
-    assert secret_value not in str(error.value)
-    assert "postgres-secret" not in str(error.value)
-    assert secret_value not in capsys.readouterr().out
+    err_str = str(error.value)
+    assert "rustfs_secret_key" in err_str or "rustfs_bucket" in err_str or "missing" in err_str
+    assert tunnel_secret not in err_str
+    assert rustfs_secret not in err_str
+    assert tunnel_secret not in capsys.readouterr().out
 
 
 def test_download_one_object_calls_get_object_once_and_hashes_full_bytes(tmp_path: Path):

@@ -123,7 +123,6 @@ jobs:
       - name: Run schema migration (live DDL)
         if: steps.request.outputs.operation == 'apply'
         env:
-          PROPOSAL: ${{ secrets.PROPOSAL }}
           TUNNEL_CONFIG: ${{ secrets.TUNNEL_CONFIG }}
           PG_CONFIG: ${{ secrets.PG_CONFIG }}
           OPERATION: ${{ steps.request.outputs.operation }}
@@ -139,7 +138,6 @@ jobs:
       - name: Run schema migration (read-only verification)
         if: steps.request.outputs.operation == 'verify'
         env:
-          PROPOSAL: ${{ secrets.PROPOSAL }}
           TUNNEL_CONFIG: ${{ secrets.TUNNEL_CONFIG }}
           NOOSHARE_RO_PG_CONFIG: ${{ secrets.NOOSHARE_RO_PG_CONFIG }}
           OPERATION: ${{ steps.request.outputs.operation }}

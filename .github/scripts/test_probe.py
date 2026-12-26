@@ -488,34 +488,47 @@ class TestJsonDefault:
 # ---------------------------------------------------------------------------
 
 class TestParseInfraConfig:
-    """Test PROPOSAL JSON parsing."""
+    """Test TUNNEL_CONFIG + PG_CONFIG JSON parsing."""
 
-    def test_valid_config(self):
+    def test_valid_config(self, monkeypatch):
         """Valid config should parse successfully."""
-        raw = json.dumps({
+        monkeypatch.setenv("TUNNEL_CONFIG", json.dumps({
             "stunnel_host": "example.com",
             "stunnel_psk": "secret_psk",
+        }))
+        monkeypatch.setenv("PG_CONFIG", json.dumps({
             "pg_db": "testdb",
             "pg_user": "testuser",
             "pg_password": "testpass",
-        })
-        config = parse_infra_config(raw)
+        }))
+        config = parse_infra_config()
         assert config["stunnel_host"] == "example.com"
         assert config["pg_db"] == "testdb"
 
-    def test_invalid_json(self):
+    def test_invalid_json(self, monkeypatch):
         """Invalid JSON should raise ValueError."""
+        monkeypatch.setenv("TUNNEL_CONFIG", "not json")
+        monkeypatch.setenv("PG_CONFIG", json.dumps({
+            "pg_db": "testdb",
+            "pg_user": "testuser",
+            "pg_password": "testpass",
+        }))
         with pytest.raises(ValueError, match="Invalid JSON"):
-            parse_infra_config("not json")
+            parse_infra_config()
 
-    def test_missing_required_field(self):
+    def test_missing_required_field(self, monkeypatch):
         """Missing required field should raise ValueError."""
-        raw = json.dumps({
+        monkeypatch.setenv("TUNNEL_CONFIG", json.dumps({
             "stunnel_host": "example.com",
-            # missing stunnel_psk, pg_db, pg_user, pg_password
-        })
-        with pytest.raises(ValueError, match="Missing required fields"):
-            parse_infra_config(raw)
+            # missing stunnel_psk
+        }))
+        monkeypatch.setenv("PG_CONFIG", json.dumps({
+            "pg_db": "testdb",
+            "pg_user": "testuser",
+            "pg_password": "testpass",
+        }))
+        with pytest.raises(ValueError, match="missing required field"):
+            parse_infra_config()
 
 
 # ---------------------------------------------------------------------------

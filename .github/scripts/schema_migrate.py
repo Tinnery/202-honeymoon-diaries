@@ -131,36 +131,50 @@ def parse_json_env(name: str) -> dict[str, Any]:
 
 
 def parse_infra_config(*, read_only: bool = False) -> dict[str, Any]:
-    config = parse_json_env("PROPOSAL")
+    """Load configuration from TUNNEL_CONFIG and PG_CONFIG secrets.
+
+    Reads two independent JSON secrets:
+    - TUNNEL_CONFIG: stunnel_host, stunnel_psk (tunnel configuration)
+    - PG_CONFIG: pg_user, pg_db, pg_password (PostgreSQL credentials)
+
+    When read_only=True, PG_CONFIG is replaced by NOOSHARE_RO_PG_CONFIG
+    which must define the dedicated nooshare_ro role.
+    """
+    config: dict[str, str] = {}
+
+    # TUNNEL_CONFIG: tunnel configuration (always required)
+    tunnel_config = parse_json_env("TUNNEL_CONFIG")
+    if not tunnel_config:
+        raise ValueError("TUNNEL_CONFIG secret is required")
+    for key in ("stunnel_host", "stunnel_psk"):
+        if key not in tunnel_config or not tunnel_config[key]:
+            raise ValueError(f"TUNNEL_CONFIG missing required field: {key}")
+        config[key] = tunnel_config[key]
+
+    # PostgreSQL credentials
     pg_config_name = "NOOSHARE_RO_PG_CONFIG" if read_only else "PG_CONFIG"
+    pg_config = parse_json_env(pg_config_name)
+    if not pg_config:
+        raise ValueError(f"{pg_config_name} secret is required")
+
+    required = {"pg_db", "pg_user", "pg_password"}
+    if not required.issubset(pg_config):
+        missing = required - set(pg_config)
+        raise ValueError(f"{pg_config_name} missing required fields: {missing}")
+
     if read_only:
-        read_config = parse_json_env(pg_config_name)
-        required = {"pg_db", "pg_user", "pg_password"}
-        if not required.issubset(read_config):
-            raise ValueError(
-                "NOOSHARE_RO_PG_CONFIG must define pg_db, pg_user and pg_password"
-            )
-        if read_config["pg_user"] != "nooshare_ro":
+        if pg_config["pg_user"] != "nooshare_ro":
             raise ValueError(
                 "NOOSHARE_RO_PG_CONFIG.pg_user must be the dedicated nooshare_ro role"
             )
-        for key in required:
-            config[key] = read_config[key]
-    else:
-        override = parse_json_env(pg_config_name)
-        for key in ("pg_user", "pg_db", "pg_password"):
-            if key in override:
-                config[key] = override[key]
 
-    tunnel_override = parse_json_env("TUNNEL_CONFIG")
-    for key in ("stunnel_host", "stunnel_psk"):
-        if key in tunnel_override:
-            config[key] = tunnel_override[key]
+    for key in required:
+        config[key] = pg_config[key]
 
     if not isinstance(config.get("pg_db"), str) or not config["pg_db"]:
-        raise ValueError(
-            f"{pg_config_name} must define a non-empty pg_db"
-        )
+        raise ValueError(f"{pg_config_name} must define a non-empty pg_db")
+
+    return config
     return config
 
 

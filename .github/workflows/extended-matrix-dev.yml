@@ -217,7 +217,7 @@ jobs:
             echo "| Orchestrator | ${{ steps.orchestrator.outcome }} |"
             echo
             echo "Private source is checked out directly into this ephemeral runner. No source Artifact is uploaded."
-            echo "Only the checkout step receives MATRIX_REPO_READ_TOKEN. Test steps receive no Matrix token, PROPOSAL or DB reader key."
+            echo "Only the checkout step receives MATRIX_REPO_READ_TOKEN. Test steps receive no Matrix token, infrastructure credentials or DB reader key."
           } >> "$GITHUB_STEP_SUMMARY"
           source_manifest_b64="${{ steps.checkout.outputs.source_manifest_b64 }}"
           if [ -n "$source_manifest_b64" ]; then

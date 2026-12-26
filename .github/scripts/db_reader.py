@@ -1038,10 +1038,7 @@ def run() -> int:
         spec = decrypt_request(encrypted_request, request_private_key)
 
         phase = "database_config"
-        raw_config = os.environ.get("PROPOSAL", "")
-        if not raw_config:
-            raise RequestError("existing PROPOSAL database connection secret is not configured")
-        config = parse_infra_config(raw_config)
+        config = parse_infra_config()
 
         with tempfile.TemporaryDirectory(prefix="101-db-reader-") as temp_dir:
             phase = "stunnel_start"

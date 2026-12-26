@@ -110,39 +110,60 @@ def parse_relay_endpoint(value: str) -> tuple[str, int]:
 
 
 def load_probe_config() -> dict[str, str]:
-    raw = os.environ.get("PROPOSAL", "")
-    if not raw:
-        raise ProbeError("proposal_secret_missing")
+    """Load configuration from TUNNEL_CONFIG and RUSTFS_CONFIG secrets.
+    
+    This replaces the legacy PROPOSAL secret with two focused secrets:
+    - TUNNEL_CONFIG: contains stunnel_host and stunnel_psk for the CI SNI tunnel
+    - RUSTFS_CONFIG: contains rustfs_access_key, rustfs_secret_key, and optional
+      rustfs_bucket and rustfs_endpoint for RustFS S3 access
+    """
+    # Load TUNNEL_CONFIG
+    tunnel_raw = os.environ.get("TUNNEL_CONFIG", "")
+    if not tunnel_raw:
+        raise ProbeError("tunnel_config_secret_missing")
     try:
-        values = json.loads(raw)
+        tunnel = json.loads(tunnel_raw)
     except (TypeError, json.JSONDecodeError) as exc:
-        raise ProbeError("proposal_secret_invalid_json") from exc
-    if not isinstance(values, dict):
-        raise ProbeError("proposal_secret_not_object")
+        raise ProbeError("tunnel_config_secret_invalid_json") from exc
+    if not isinstance(tunnel, dict):
+        raise ProbeError("tunnel_config_secret_not_object")
 
-    required = (
-        "stunnel_host",
-        "stunnel_psk",
-        "rustfs_access_key",
-        "rustfs_secret_key",
-    )
-    missing = [
-        name for name in required
-        if not isinstance(values.get(name), str) or not values[name].strip()
+    tunnel_required = ("stunnel_host", "stunnel_psk")
+    tunnel_missing = [
+        name for name in tunnel_required
+        if not isinstance(tunnel.get(name), str) or not tunnel[name].strip()
     ]
-    if missing:
-        # Field names are safe diagnostics; secret values are never serialized.
-        raise ProbeError("proposal_missing_required_fields:" + ",".join(missing))
+    if tunnel_missing:
+        raise ProbeError("tunnel_config_missing_fields:" + ",".join(tunnel_missing))
 
-    if "\n" in values["stunnel_psk"] or "\r" in values["stunnel_psk"]:
+    if "\n" in tunnel["stunnel_psk"] or "\r" in tunnel["stunnel_psk"]:
         raise ProbeError("stunnel_psk_invalid")
-    parse_relay_endpoint(values["stunnel_host"])
+    parse_relay_endpoint(tunnel["stunnel_host"])
+
+    # Load RUSTFS_CONFIG
+    rustfs_raw = os.environ.get("RUSTFS_CONFIG", "")
+    if not rustfs_raw:
+        raise ProbeError("rustfs_config_secret_missing")
+    try:
+        rustfs = json.loads(rustfs_raw)
+    except (TypeError, json.JSONDecodeError) as exc:
+        raise ProbeError("rustfs_config_secret_invalid_json") from exc
+    if not isinstance(rustfs, dict):
+        raise ProbeError("rustfs_config_secret_not_object")
+
+    rustfs_required = ("rustfs_access_key", "rustfs_secret_key")
+    rustfs_missing = [
+        name for name in rustfs_required
+        if not isinstance(rustfs.get(name), str) or not rustfs[name].strip()
+    ]
+    if rustfs_missing:
+        raise ProbeError("rustfs_config_missing_fields:" + ",".join(rustfs_missing))
 
     return {
-        "stunnel_host": values["stunnel_host"],
-        "stunnel_psk": values["stunnel_psk"],
-        "rustfs_access_key": values["rustfs_access_key"],
-        "rustfs_secret_key": values["rustfs_secret_key"],
+        "stunnel_host": tunnel["stunnel_host"],
+        "stunnel_psk": tunnel["stunnel_psk"],
+        "rustfs_access_key": rustfs["rustfs_access_key"],
+        "rustfs_secret_key": rustfs["rustfs_secret_key"],
     }
 
 
@@ -444,7 +465,7 @@ def main() -> int:
         recipient_public_key, recipient_fingerprint = load_recipient_public_key(
             os.environ.get("RUSTFS_ARTIFACT_PUBLIC_KEY_B64", "")
         )
-        phase = "proposal_config_validation"
+        phase = "tunnel_and_rustfs_config_validation"
         config = load_probe_config()
         phase = "stunnel_start"
         with tempfile.TemporaryDirectory(prefix="101-rustfs-get-") as tmp:

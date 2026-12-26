@@ -110,7 +110,7 @@ jobs:
             echo
             echo "## Security and source boundary"
             echo "- The read token is supplied only to the source-fetch step and is not stored in Git config."
-            echo "- Tests receive no Matrix token, PROPOSAL, Pro DB key, or RustFS credentials."
+            echo "- Tests receive no Matrix token, infrastructure credentials, Pro DB key, or RustFS credentials."
             echo "- PostgreSQL uses only the ephemeral service attached to this job."
             echo "- Private source, manifests, plaintext diagnostics, and test outputs are not uploaded as public artifacts."
             echo "- Failure diagnostics are encrypted to the one-run recipient public key."

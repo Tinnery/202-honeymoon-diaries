@@ -49,51 +49,44 @@ QUERY_LOCK_TIMEOUT = "5s"
 # Configuration
 # ---------------------------------------------------------------------------
 
-def parse_infra_config(raw: str) -> dict:
-    """Parse PROPOSAL JSON secret with independent config override support.
+def parse_infra_config() -> dict:
+    """Load configuration from TUNNEL_CONFIG and PG_CONFIG secrets.
     
-    Supports two independent JSON secrets that override PROPOSAL fields:
+    Reads two independent JSON secrets:
     - TUNNEL_CONFIG: stunnel_host, stunnel_psk (tunnel configuration)
     - PG_CONFIG: pg_user, pg_db, pg_password (PostgreSQL credentials)
-    
-    Priority: TUNNEL_CONFIG/PG_CONFIG > PROPOSAL (higher priority overrides)
     """
-    try:
-        config = json.loads(raw)
-    except json.JSONDecodeError as e:
-        raise ValueError(f"Invalid JSON in PROPOSAL: {e}")
-    
-    # TUNNEL_CONFIG override: check for separate tunnel configuration
-    tunnel_config_raw = os.environ.get("TUNNEL_CONFIG", "")
-    if tunnel_config_raw:
-        try:
-            tunnel_config = json.loads(tunnel_config_raw)
-            # Override tunnel-related fields if present in TUNNEL_CONFIG
-            for key in ("stunnel_host", "stunnel_psk"):
-                if key in tunnel_config:
-                    config[key] = tunnel_config[key]
-        except json.JSONDecodeError as e:
-            raise ValueError(f"Invalid JSON in TUNNEL_CONFIG: {e}")
-    
-    # PG_CONFIG override: check for separate PG configuration
-    pg_config_raw = os.environ.get("PG_CONFIG", "")
-    if pg_config_raw:
-        try:
-            pg_config = json.loads(pg_config_raw)
-            # Override PG-related fields if present in PG_CONFIG
-            for key in ("pg_user", "pg_db", "pg_password"):
-                if key in pg_config:
-                    config[key] = pg_config[key]
-        except json.JSONDecodeError as e:
-            raise ValueError(f"Invalid JSON in PG_CONFIG: {e}")
+    config: dict[str, str] = {}
 
-    required = [
-        "stunnel_host", "stunnel_psk",
-        "pg_db", "pg_user", "pg_password",
-    ]
-    missing = [k for k in required if k not in config or not config[k]]
-    if missing:
-        raise ValueError(f"Missing required fields: {missing}")
+    # TUNNEL_CONFIG: tunnel configuration
+    tunnel_config_raw = os.environ.get("TUNNEL_CONFIG", "")
+    if not tunnel_config_raw:
+        raise ValueError("TUNNEL_CONFIG secret is required")
+    try:
+        tunnel_config = json.loads(tunnel_config_raw)
+    except json.JSONDecodeError as e:
+        raise ValueError(f"Invalid JSON in TUNNEL_CONFIG: {e}")
+    if not isinstance(tunnel_config, dict):
+        raise ValueError("TUNNEL_CONFIG must be a JSON object")
+    for key in ("stunnel_host", "stunnel_psk"):
+        if key not in tunnel_config or not tunnel_config[key]:
+            raise ValueError(f"TUNNEL_CONFIG missing required field: {key}")
+        config[key] = tunnel_config[key]
+
+    # PG_CONFIG: PostgreSQL credentials
+    pg_config_raw = os.environ.get("PG_CONFIG", "")
+    if not pg_config_raw:
+        raise ValueError("PG_CONFIG secret is required")
+    try:
+        pg_config = json.loads(pg_config_raw)
+    except json.JSONDecodeError as e:
+        raise ValueError(f"Invalid JSON in PG_CONFIG: {e}")
+    if not isinstance(pg_config, dict):
+        raise ValueError("PG_CONFIG must be a JSON object")
+    for key in ("pg_user", "pg_db", "pg_password"):
+        if key not in pg_config or not pg_config[key]:
+            raise ValueError(f"PG_CONFIG missing required field: {key}")
+        config[key] = pg_config[key]
 
     return config
 
@@ -728,14 +721,9 @@ def main() -> None:
     output_dir = Path(os.environ.get("RUNNER_TEMP", tempfile.gettempdir())) / "pro-evidence"
     output_dir.mkdir(parents=True, exist_ok=True)
 
-    # Load config
-    raw_config = os.environ.get("PROPOSAL", "")
-    if not raw_config:
-        print("ERROR: PROPOSAL environment variable not set")
-        sys.exit(2)
-
+    # Load config from TUNNEL_CONFIG and PG_CONFIG secrets
     try:
-        config = parse_infra_config(raw_config)
+        config = parse_infra_config()
     except ValueError as e:
         print(f"ERROR: {e}")
         sys.exit(2)

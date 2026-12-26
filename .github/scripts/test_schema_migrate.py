@@ -27,10 +27,6 @@ PUB = pubkey_b64()
 
 
 def test_readonly_config_uses_dedicated_nooshare_role(monkeypatch):
-    monkeypatch.setenv("PROPOSAL", json.dumps({
-        "pg_db": "nooshare", "pg_user": "writer", "pg_password": "writer-pass",
-        "stunnel_host": "host", "stunnel_psk": "psk",
-    }))
     monkeypatch.setenv("TUNNEL_CONFIG", json.dumps({
         "stunnel_host": "tunnel-host", "stunnel_psk": "tunnel-psk",
     }))
@@ -49,9 +45,6 @@ def test_readonly_config_uses_dedicated_nooshare_role(monkeypatch):
 
 
 def test_readonly_config_requires_dedicated_secret_and_role(monkeypatch):
-    monkeypatch.setenv("PROPOSAL", json.dumps({
-        "pg_db": "nooshare", "pg_user": "writer", "pg_password": "writer-pass",
-    }))
     monkeypatch.delenv("NOOSHARE_RO_PG_CONFIG", raising=False)
     with pytest.raises(ValueError, match="NOOSHARE_RO_PG_CONFIG"):
         migration.parse_infra_config(read_only=True)
@@ -166,12 +159,10 @@ def test_verify_readonly_role_reports_sequence_grants_separately():
 
 
 def test_config_overrides_are_scoped(monkeypatch):
-    monkeypatch.setenv("PROPOSAL", json.dumps({
-        "pg_db": "old", "pg_user": "old-user", "pg_password": "old-pass",
-        "stunnel_host": "old-host", "stunnel_psk": "old-psk", "extra": "keep",
-    }))
+def test_config_reads_from_tunnel_and_pg_secrets(monkeypatch):
+    """Test that parse_infra_config reads from TUNNEL_CONFIG and PG_CONFIG only."""
     monkeypatch.setenv("TUNNEL_CONFIG", json.dumps({
-        "stunnel_host": "new-host", "stunnel_psk": "new-psk", "unexpected": "ignore",
+        "stunnel_host": "tunnel-host", "stunnel_psk": "tunnel-psk", "unexpected": "ignore",
     }))
     monkeypatch.setenv("PG_CONFIG", json.dumps({
         "pg_db": "nooshare", "pg_user": "new-user", "pg_password": "new-pass",
@@ -180,7 +171,7 @@ def test_config_overrides_are_scoped(monkeypatch):
     result = migration.parse_infra_config()
     assert result == {
         "pg_db": "nooshare", "pg_user": "new-user", "pg_password": "new-pass",
-        "stunnel_host": "new-host", "stunnel_psk": "new-psk", "extra": "keep",
+        "stunnel_host": "tunnel-host", "stunnel_psk": "tunnel-psk",
     }
 
 
