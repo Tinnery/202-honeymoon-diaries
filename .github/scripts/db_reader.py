@@ -534,10 +534,16 @@ def validate_readonly_role_facts(facts: dict[str, Any] | None) -> None:
     if elevated:
         # These are permission-category identifiers only; never include connection
         # values, object names, SQL text, or database rows in the diagnostic.
-        raise RequestError(
+        error = RequestError(
             "configured PROPOSAL database role is not least-privilege read-only; "
             f"blocking_flags={','.join(elevated)}"
         )
+        # Expose only fixed permission-category identifiers in encrypted
+        # diagnostics. Never serialize role names, object names, connection
+        # settings, SQL, query parameters, or database rows.
+        error.diagnostic_code = "readonly_role_privileges"
+        error.blocking_flags = tuple(elevated)
+        raise error
 
 
 def assert_readonly_role(conn) -> None:
@@ -956,7 +962,7 @@ def _safe_failure_diagnostics(phase: str, exc: BaseException) -> dict[str, Any]:
             "function": frame.name,
         }
 
-    return {
+    diagnostics = {
         "schema_version": "nooshare.db-read.failure-diagnostics.v1",
         "status": "FAIL",
         "phase": phase,
@@ -964,6 +970,17 @@ def _safe_failure_diagnostics(phase: str, exc: BaseException) -> dict[str, Any]:
         "sqlstate": sqlstate,
         "location": location,
     }
+    if getattr(exc, "diagnostic_code", None) == "readonly_role_privileges":
+        allowed_flags = set(FORBIDDEN_READER_ROLE_FLAGS)
+        blocking_flags = getattr(exc, "blocking_flags", ())
+        if isinstance(blocking_flags, (list, tuple, set)):
+            safe_flags = sorted({
+                flag for flag in blocking_flags
+                if isinstance(flag, str) and flag in allowed_flags
+            })
+            diagnostics["diagnostic_code"] = "readonly_role_privileges"
+            diagnostics["blocking_flags"] = safe_flags
+    return diagnostics
 
 
 def _write_failure_diagnostics(output_dir: Path, diagnostics: dict[str, Any]) -> None:
