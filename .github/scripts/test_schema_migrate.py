@@ -26,6 +26,101 @@ def pubkey_b64():
 PUB = pubkey_b64()
 
 
+def test_readonly_config_uses_dedicated_nooshare_role(monkeypatch):
+    monkeypatch.setenv("PROPOSAL", json.dumps({
+        "pg_db": "nooshare", "pg_user": "writer", "pg_password": "writer-pass",
+        "stunnel_host": "host", "stunnel_psk": "psk",
+    }))
+    monkeypatch.setenv("TUNNEL_CONFIG", json.dumps({
+        "stunnel_host": "tunnel-host", "stunnel_psk": "tunnel-psk",
+    }))
+    monkeypatch.setenv("PG_CONFIG", json.dumps({
+        "pg_db": "nooshare", "pg_user": "writer", "pg_password": "writer-pass",
+    }))
+    monkeypatch.setenv("NOOSHARE_RO_PG_CONFIG", json.dumps({
+        "pg_db": "nooshare", "pg_user": "nooshare_ro", "pg_password": "reader-pass",
+    }))
+    result = migration.parse_infra_config(read_only=True)
+    assert result["pg_db"] == "nooshare"
+    assert result["pg_user"] == "nooshare_ro"
+    assert result["pg_password"] == "reader-pass"
+    assert result["stunnel_host"] == "tunnel-host"
+    assert result["stunnel_psk"] == "tunnel-psk"
+
+
+def test_readonly_config_requires_dedicated_secret_and_role(monkeypatch):
+    monkeypatch.setenv("PROPOSAL", json.dumps({
+        "pg_db": "nooshare", "pg_user": "writer", "pg_password": "writer-pass",
+    }))
+    monkeypatch.delenv("NOOSHARE_RO_PG_CONFIG", raising=False)
+    with pytest.raises(ValueError, match="NOOSHARE_RO_PG_CONFIG"):
+        migration.parse_infra_config(read_only=True)
+
+    monkeypatch.setenv("NOOSHARE_RO_PG_CONFIG", json.dumps({
+        "pg_db": "nooshare", "pg_user": "writer", "pg_password": "writer-pass",
+    }))
+    with pytest.raises(ValueError, match="nooshare_ro"):
+        migration.parse_infra_config(read_only=True)
+
+
+def test_verify_readonly_role_rejects_elevated_roles():
+    class Result:
+        def mappings(self):
+            return self
+        def one(self):
+            return {
+                "connected_user": "nooshare_ro",
+                "is_superuser": False,
+                "can_create_database": False,
+                "can_create_role": False,
+                "can_replicate": False,
+                "can_bypass_rls": False,
+                "owns_database": False,
+                "can_create_in_database": False,
+                "can_create_schema_objects": False,
+                "can_write_table_data": True,
+                "member_of_privileged_write_role": False,
+            }
+
+    class Connection:
+        def execute(self, query):
+            assert str(query) == migration.READONLY_ROLE_AUDIT_SQL
+            return Result()
+
+    with pytest.raises(RuntimeError, match="can_write_table_data"):
+        migration.verify_readonly_role(Connection())
+
+
+def test_verify_readonly_role_accepts_select_only_role():
+    class Result:
+        def mappings(self):
+            return self
+        def one(self):
+            return {
+                "connected_user": "nooshare_ro",
+                "is_superuser": False,
+                "can_create_database": False,
+                "can_create_role": False,
+                "can_replicate": False,
+                "can_bypassrls": False,
+                "owns_database": False,
+                "can_create_in_database": False,
+                "can_create_schema_objects": False,
+                "can_write_table_data": False,
+                "member_of_privileged_write_role": False,
+            }
+
+    class Connection:
+        def execute(self, query):
+            assert str(query) == migration.READONLY_ROLE_AUDIT_SQL
+            return Result()
+
+    result = migration.verify_readonly_role(Connection())
+    assert result["connected_user"] == "nooshare_ro"
+    assert result["read_only_role_verified"] is True
+    assert result["forbidden_privileges"] == []
+
+
 def test_config_overrides_are_scoped(monkeypatch):
     monkeypatch.setenv("PROPOSAL", json.dumps({
         "pg_db": "old", "pg_user": "old-user", "pg_password": "old-pass",
