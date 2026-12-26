@@ -490,6 +490,8 @@ def live_database_identity(
 
 def verify_live_data(connection) -> dict[str, Any]:
     """Run only the version-controlled aggregate SELECT allowlist in a read-only transaction."""
+    from sqlalchemy import text
+
     checks: dict[str, Any] = {}
     for name, query in DATA_AUDIT_QUERIES.items():
         try:
