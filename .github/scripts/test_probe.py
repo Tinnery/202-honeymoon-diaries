@@ -530,6 +530,45 @@ class TestParseInfraConfig:
         with pytest.raises(ValueError, match="missing required field"):
             parse_infra_config()
 
+    def test_read_only_config_uses_dedicated_reader_secret(self, monkeypatch):
+        monkeypatch.setenv("TUNNEL_CONFIG", json.dumps({
+            "stunnel_host": "relay.example.net",
+            "stunnel_psk": "test-psk",
+        }))
+        monkeypatch.setenv("PG_CONFIG", json.dumps({
+            "pg_db": "nooshare",
+            "pg_user": "writer",
+            "pg_password": "writer-password",
+        }))
+        monkeypatch.setenv("NOOSHARE_RO_PG_CONFIG", json.dumps({
+            "pg_db": "nooshare",
+            "pg_user": "nooshare_ro",
+            "pg_password": "reader-password",
+        }))
+
+        config = parse_infra_config(read_only=True)
+
+        assert config["pg_db"] == "nooshare"
+        assert config["pg_user"] == "nooshare_ro"
+        assert config["pg_password"] == "reader-password"
+
+    def test_read_only_config_requires_dedicated_secret_and_role(self, monkeypatch):
+        monkeypatch.setenv("TUNNEL_CONFIG", json.dumps({
+            "stunnel_host": "relay.example.net",
+            "stunnel_psk": "test-psk",
+        }))
+        monkeypatch.delenv("NOOSHARE_RO_PG_CONFIG", raising=False)
+        with pytest.raises(ValueError, match="NOOSHARE_RO_PG_CONFIG secret is required"):
+            parse_infra_config(read_only=True)
+
+        monkeypatch.setenv("NOOSHARE_RO_PG_CONFIG", json.dumps({
+            "pg_db": "nooshare",
+            "pg_user": "writer",
+            "pg_password": "writer-password",
+        }))
+        with pytest.raises(ValueError, match="dedicated nooshare_ro role"):
+            parse_infra_config(read_only=True)
+
 
 # ---------------------------------------------------------------------------
 # Database Inventory (Layer 1)
