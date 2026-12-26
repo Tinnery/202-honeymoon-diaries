@@ -1,0 +1,42 @@
+name: DB Reader Key Validation
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validate-key:
+    if: github.actor == 'Tinnery'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: dev-infrastructure
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install key validation dependencies
+        run: python -m pip install --quiet 'cryptography>=43' 'psycopg[binary]>=3.2'
+      - name: Verify the Environment private key matches the repository public key
+        env:
+          DB_READER_REQUEST_PRIVATE_KEY: ${{ secrets.DB_READER_REQUEST_PRIVATE_KEY }}
+          PYTHONPATH: .github/scripts
+        run: |
+          python - <<'PY'
+          import os
+          from db_reader import assert_request_private_key_matches_repository
+
+          private_key = os.environ.get("DB_READER_REQUEST_PRIVATE_KEY", "")
+          if not private_key:
+              raise SystemExit("DB_READER_REQUEST_PRIVATE_KEY is missing from dev-infrastructure")
+          try:
+              assert_request_private_key_matches_repository(private_key)
+          except Exception as exc:
+              raise SystemExit(f"DB Reader key validation failed: {exc}") from None
+          print("DB_READER_REQUEST_PRIVATE_KEY matches db_reader_request_public.pem.")
+          print("No database connection was opened.")
+          PY

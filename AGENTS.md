@@ -22,6 +22,7 @@
 | 只读查询程序 | \`.github/scripts/db_reader.py\` |
 | 只读查询测试 | \`.github/scripts/test_db_reader.py\` |
 | 请求加密公钥 | \`.github/scripts/db_reader_request_public.pem\` |
+| DB Reader 密钥配对验证工作流 | \`.github/workflows/db-reader-key-check.yml\` |
 | 扩展仓矩阵开发网关 | \`.github/scripts/extended_matrix_dev.py\` |
 | 扩展仓矩阵开发测试 | \`.github/scripts/test_extended_matrix_dev.py\` |
 | 扩展仓矩阵开发工作流 | \`.github/workflows/extended-matrix-dev.yml\` |
