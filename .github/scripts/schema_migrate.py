@@ -96,6 +96,27 @@ DATA_AUDIT_EXPECTED_ROWS = {
 }
 
 
+# Exclude PostgreSQL's per-session temporary namespaces from business-schema
+# ownership checks. They are implementation details, not persisted NooShare
+# modules or Warehouse DDL namespaces.
+DATABASE_SCHEMA_INVENTORY_SQL = """
+    SELECT nspname FROM pg_namespace
+    WHERE nspname NOT IN ('pg_catalog', 'information_schema')
+      AND nspname NOT LIKE 'pg_toast%'
+      AND nspname NOT LIKE 'pg_temp_%'
+"""
+
+DATABASE_RELATION_COUNTS_SQL = """
+    SELECT n.nspname, count(*)
+    FROM pg_class AS c
+    JOIN pg_namespace AS n ON n.oid = c.relnamespace
+    WHERE n.nspname NOT IN ('pg_catalog', 'information_schema')
+      AND n.nspname NOT LIKE 'pg_toast%'
+      AND n.nspname NOT LIKE 'pg_temp_%'
+      AND c.relkind IN ('r', 'p', 'v', 'm', 'f', 'S')
+    GROUP BY n.nspname
+"""
+
 def parse_json_env(name: str) -> dict[str, Any]:
     raw = os.environ.get(name, "")
     if not raw:
@@ -554,11 +575,9 @@ def verify_live_migration(connection, monorepo_dir: Path) -> dict[str, Any]:
 
     alembic_dir = monorepo_dir / "modules" / "nooshare_db"
     heads = set(ScriptDirectory.from_config(Config(str(alembic_dir / "alembic.ini"))).get_heads())
-    schemas = set(connection.execute(text("""
-        SELECT nspname FROM pg_namespace
-        WHERE nspname NOT IN ('pg_catalog', 'information_schema')
-          AND nspname NOT LIKE 'pg_toast%'
-    """)).scalars().all())
+    schemas = set(connection.execute(
+        text(DATABASE_SCHEMA_INVENTORY_SQL)
+    ).scalars().all())
     unexpected_schemas = schemas - ALLOWED_DATABASE_SCHEMAS
     if unexpected_schemas:
         raise RuntimeError(
@@ -573,15 +592,9 @@ def verify_live_migration(connection, monorepo_dir: Path) -> dict[str, Any]:
         raise RuntimeError(
             f"separately owned schemas are missing: {sorted(OTHER_OWNER_SCHEMAS - schemas)}"
         )
-    relation_counts = dict(connection.execute(text("""
-        SELECT n.nspname, count(*)
-        FROM pg_class AS c
-        JOIN pg_namespace AS n ON n.oid = c.relnamespace
-        WHERE n.nspname NOT IN ('pg_catalog', 'information_schema')
-          AND n.nspname NOT LIKE 'pg_toast%'
-          AND c.relkind IN ('r', 'p', 'v', 'm', 'f', 'S')
-        GROUP BY n.nspname
-    """)).all())
+    relation_counts = dict(connection.execute(
+        text(DATABASE_RELATION_COUNTS_SQL)
+    ).all())
     versions = set(connection.execute(text(
         "SELECT version_num FROM public.warehouse_alembic_version"
     )).scalars().all())

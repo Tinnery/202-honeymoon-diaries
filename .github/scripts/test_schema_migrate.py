@@ -274,6 +274,13 @@ def test_nooshare_database_schema_boundary_matches_current_ownership():
     assert migration.REQUIRED_WAREHOUSE_SCHEMAS == migration.WAREHOUSE_DDL_SCHEMAS
 
 
+def test_database_schema_inventory_excludes_ephemeral_temp_schemas():
+    assert "pg_temp_%" in migration.DATABASE_SCHEMA_INVENTORY_SQL
+    assert "pg_temp_%" in migration.DATABASE_RELATION_COUNTS_SQL
+    assert "pg_toast%" in migration.DATABASE_SCHEMA_INVENTORY_SQL
+    assert "pg_toast%" in migration.DATABASE_RELATION_COUNTS_SQL
+
+
 def test_data_audit_is_a_fixed_select_only_allowlist():
     assert set(migration.DATA_AUDIT_QUERIES) == set(migration.DATA_AUDIT_EXPECTED_ROWS)
     for query in migration.DATA_AUDIT_QUERIES.values():
