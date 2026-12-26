@@ -255,8 +255,6 @@ def prepare_ingestion_finance_database() -> None:
 def prepare_full_profile_databases() -> None:
     """Create only the two named databases on this job's disposable PostgreSQL service."""
     import psycopg
-    from psycopg import sql
-
     with psycopg.connect(PG_ADMIN_URL, autocommit=True) as connection:
         for name in ("indicators_ci", "backtest_ci"):
             ensure_disposable_database(connection, name)
@@ -545,7 +543,7 @@ def run_profile(profile, commit):
                     "seconds": round(time.monotonic() - provision_started, 2),
                     "passed": 0, "skipped": 0, "failed": 0,
                 })
-                print("\\n=== Provision isolated Ingestion Finance database: passed ===")
+                print("\n=== Provision isolated Ingestion Finance database: passed ===")
                 finance_database_ready = True
             except Exception as exc:  # noqa: BLE001 - surfaced as a failed setup stage
                 rows.append({
